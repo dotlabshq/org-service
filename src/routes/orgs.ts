@@ -1,7 +1,9 @@
 import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
+import { isSession } from '@baseworks/auth/principal'
 import { requireAuth } from '../lib/auth.js'
+import { actingPerson, boundOrgId } from '../lib/acting.js'
 import { StoreError, type Store } from '../store.js'
 import { Role } from '@baseworks/org/events'
 import { callerEmail, EmailUnavailable, StoreNotFound } from '../lib/caller-email.js'
@@ -17,6 +19,8 @@ function fail(err: unknown): never {
 export function orgsRouter(store: Store) {
   const app = new Hono()
   app.use('*', requireAuth)
+  // Who acts here: the person behind the token, a signed-in one for every write.
+  for (const path of ['/orgs', '/orgs/*', '/invitations', '/invitations/*']) app.use(path, actingPerson(store))
 
   /**
    * Services allowed to write memberships, by token subject:
@@ -53,7 +57,10 @@ export function orgsRouter(store: Store) {
 
   app.get('/orgs', async (c) => {
     const auth = c.get('auth')
-    return c.json({ orgs: await store.listOrgsForUser(auth.userId) })
+    const mine = await store.listOrgsForUser(auth.userId)
+    // A credential bound to one organization sees that one.
+    const bound = await boundOrgId(store, c)
+    return c.json({ orgs: bound === undefined ? mine : mine.filter((o) => o.id === bound) })
   })
 
   app.post('/orgs', zValidator('json', z.object({ name: z.string().min(1), slug: slug.optional() })), async (c) => {
@@ -101,6 +108,25 @@ export function orgsRouter(store: Store) {
     const { orgId } = await requireOrg(c.req.param('ref'), auth.userId, ['owner'])
     await store.archiveOrg(orgId, auth.userId).catch(fail)
     return c.json({ ok: true })
+  })
+
+  /**
+   * The decisions this organization's PDP refused, newest first: who asked
+   * (kind, actor, for whom, through what), what and why. Needs an owner or an
+   * admin who signed in; a token cannot read it. Page with `after` = the
+   * previous answer's `next_cursor`.
+   */
+  app.get('/orgs/:ref/denials', async (c) => {
+    const auth = c.get('auth')
+    if (auth.tokenType !== 'service' && !isSession(auth.principal)) {
+      throw new StoreError(403, 'session_required', 'refused decisions are read by a signed-in admin')
+    }
+    const { orgId } = await requireOrg(c.req.param('ref'), auth.userId, ['owner', 'admin'])
+    const limit = c.req.query('limit')
+    return c.json(await store.listDenials(orgId, {
+      ...(limit ? { limit: Number(limit) } : {}),
+      ...(c.req.query('after') ? { after: c.req.query('after')! } : {}),
+    }).catch(fail))
   })
 
   // ── metadata ──────────────────────────────────────────────────────────────
@@ -266,7 +292,9 @@ export function orgsRouter(store: Store) {
     const email = await emailOf(c, auth)
     // "Somebody invited you" is not an invitation anyone can act on. The org's
     // name comes from the store; who sent it is resolved here.
-    return c.json({ invitations: await withInviter(await store.listInvitationsForEmail(email), c) })
+    const bound = await boundOrgId(store, c)
+    const mine = await store.listInvitationsForEmail(email)
+    return c.json({ invitations: await withInviter(bound === undefined ? mine : mine.filter((i) => i.org_id === bound), c) })
   })
 
   /**

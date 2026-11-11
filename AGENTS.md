@@ -50,7 +50,15 @@ for pages (published at `/org`), and a **root that is not published**
   a service — and the route (`principal()` in `src/routes/authz.ts`) builds
   that from the caller's token, never from a person's say-so; a credential
   only limits; `verdict()` in `src/store.ts` is the one place the decision is
-  made, used by both `check` and `permissions`. Roles go through
+  made, used by both `check` and `permissions`. Since 0.13 `principal()` reads
+  `auth.principal` (workspace ADR 0004): an agent is its person with a *token*
+  credential, a machine is a key bound to its organization, a credential bound
+  to an organization is nobody anywhere else (`roleAt`), `deny_kinds` closes an
+  action to a kind, and every refused `check` is recorded (`recordDenial`).
+  org-service's own routes go through `actingPerson` (`src/lib/acting.ts`): the
+  person behind the token, a signed-in one for every write. Add any new route
+  under `/orgs`, `/invitations` or `/apps` and it is guarded; do not read
+  `auth.userId` for an agent's id. Roles go through
   `withRoleCache` (`src/lib/role-cache.ts`), which wraps the store so that no
   route has to remember to invalidate — add a new membership write to its
   `WRITES` list.
@@ -177,7 +185,7 @@ delete resolves by **slug OR shortId**.
 ```bash
 # repo's vitest 4 needs Node >=20.12 — use nvm v22
 pnpm --filter @baseworks/foldbase build && pnpm --filter @baseworks/org build && pnpm --filter @baseworks/sdk build
-pnpm --filter @dotlabshq/org-service test   # 26 — foldbase Go sibling (CRUD + PDP)
+pnpm --filter @dotlabshq/org-service test   # 241 — foldbase Go sibling (CRUD + PDP)
 pnpm --filter @baseworks/org test           # 61 — CLI (msw)
 pnpm --filter @baseworks/sdk test           # 20 — resolution ladder + kv
 ```

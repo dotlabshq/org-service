@@ -1,5 +1,6 @@
 import { Hono } from 'hono'
 import { requireAuth } from '../lib/auth.js'
+import { actingPerson } from '../lib/acting.js'
 import type { Store } from '../store.js'
 
 /**
@@ -11,6 +12,8 @@ import type { Store } from '../store.js'
 export function appsRouter(store: Store) {
   const app = new Hono()
   app.use('*', requireAuth)
+  // A person (or an agent working for one) reads the registry; a key does not.
+  for (const path of ['/apps', '/apps/*']) app.use(path, actingPerson(store))
 
   app.get('/apps', async (c) => c.json({ apps: await store.listApps() }))
 

@@ -28,6 +28,26 @@ info:
     name the person it serves and describe the credential they presented, or
     ask about an organization's key, or about itself.
 
+    **Who is asking is read from the token** (workspace ADR 0004), never from
+    the body. A person who signed in holds a session. A person's API token holds
+    a token, limited to its `access`. An **agent** is its person's standing and
+    never a session; one with nobody behind it is nobody. A **machine** (an
+    organization's key) is its `role` in its one organization. A credential
+    bound to an organization (`org_id`) answers for that one only; for any other
+    it is nobody (role `none`, nothing allowed). `access: []` may neither read
+    nor write. An action may refuse kinds outright with `deny_kinds`
+    (`kind_not_allowed`).
+
+    **org-service's own routes** (`/orgs…`, `/invitations…`, `/apps…`) act as
+    the person behind the token. Every write needs a signed-in person
+    (`403 session_required` for an API token or an agent); a read needs
+    `read`; a machine, or an agent with nobody behind it, is `403 forbidden`; a
+    credential bound to one organization sees that one (another is `404`).
+    Service callers are unchanged.
+
+    **Refused `/authz/check` decisions are recorded** and listed for an
+    organization's admin at `GET /orgs/{ref}/denials`.
+
     **Field names are `snake_case`** (ADR-043), request and response alike, and
     identical to the underlying row names — so a field added to a projection
     reaches the body without a serializer having to be remembered.
@@ -57,6 +77,8 @@ tags:
     description: Workspaces, projects and environments under an organisation
   - name: pdp
     description: Policy decisions — who may do what, where
+  - name: denials
+    description: Refused decisions, recorded
 
 paths:
   /healthz:
@@ -234,6 +256,35 @@ paths:
       summary: Remove one metadata key
       responses:
         "200": { description: ok }
+
+  /orgs/{ref}/denials:
+    parameters:
+      - { name: ref, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [denials]
+      summary: The decisions this organization's PDP refused
+      description: |
+        Newest first. Needs an owner or an admin **who signed in**: an API token
+        or an agent gets `403 session_required`. Page with `after`, the previous
+        answer's `next_cursor` (an opaque cursor over `created_at` and `id`).
+        Only `POST /authz/check` refusals are recorded, `no_policy` included.
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: after, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [denials, next_cursor]
+                properties:
+                  denials: { type: array, items: { $ref: "#/components/schemas/AuthzDenial" } }
+                  next_cursor: { type: [string, "null"], description: "Null on the last page" }
+        "400": { description: "`bad_cursor`" }
+        "403": { description: "`session_required`, or not an owner or admin" }
+        "404": { description: No such organization }
 
   /orgs/{ref}/members:
     parameters:
@@ -604,7 +655,11 @@ paths:
       summary: Effective role at a scope
       description: |
         The org role, inherited downward through the scope tree. Defaults to the
-        caller; pass `user` to ask about somebody else.
+        caller; a service may pass `user` to ask about somebody else. From a
+        token that is not a service's the answer is about whoever the token says
+        is acting: a person, an agent's person, or (for a machine) the key's
+        `role` in its organization. A credential bound to another organization
+        gets `none`.
       parameters:
         - { name: scope, in: query, required: true, schema: { type: string } }
         - { name: user, in: query, schema: { type: string } }
@@ -623,8 +678,14 @@ paths:
         first failure is the reason. Prefer `/authz/permissions` when a request
         checks more than one thing.
 
-        From a person's token the question is about that person, holding their
-        session; naming another user or describing a credential answers `403`.
+        From a token that is not a service's the question is about whoever the
+        token says is acting (see the PDP note above): a person with a session,
+        a person through an API token (limited to its `access`), an agent for
+        its person (a token, never a session), or a machine in its
+        organization. Naming another user or describing a credential answers
+        `403`, except for the caller's own person and a bare session credential.
+        A refusal is recorded (once a minute for the same asker, action, scope
+        and reason).
         A service may send `user_id` (the person it serves) with `credential`
         (what they presented), or `credential.kind: org_key` with the key's
         `role`; with neither it asks about itself.
@@ -655,7 +716,7 @@ paths:
                   min_role: { $ref: "#/components/schemas/Role" }
                   reason:
                     type: string
-                    enum: [no_policy, insufficient_role, insufficient_scope, person_only, session_only, service_not_allowed]
+                    enum: [no_policy, insufficient_role, insufficient_scope, person_only, session_only, service_not_allowed, kind_not_allowed]
         "400": { description: "An `org_key` without a role, or a credential with no `user_id`" }
         "403": { description: A person asked about somebody else, or described a credential }
 
@@ -765,6 +826,27 @@ components:
         access: { type: string, enum: [read, write], default: write, description: "A credential limited to `read` cannot do a `write` action" }
         requires: { type: string, enum: [person, session], description: "`person`: never an organization's key. `session`: a signed-in person, never any token" }
         services: { type: array, items: { type: string }, description: Service identities that may do it as themselves }
+        deny_kinds: { type: array, items: { type: string, enum: [agent, machine] }, description: "Kinds of principal refused whatever the role: `kind_not_allowed`. Absent: none" }
+    AuthzDenial:
+      type: object
+      description: One refused `/authz/check`.
+      required: [id, app, action, scope_id, org_id, reason, kind, actor, actor_id, via, request_id, created_at]
+      properties:
+        id: { type: string }
+        app: { type: string }
+        action: { type: string }
+        scope_id: { type: string, description: "As it was asked about: id, slug or short id" }
+        org_id: { type: string, description: The organization it resolved to }
+        reason: { type: string }
+        kind: { type: string, enum: [human, agent, machine, service] }
+        actor: { type: string, example: "agent:dev@basri" }
+        actor_id: { type: string }
+        on_behalf_of: { type: [string, "null"] }
+        via: { type: string }
+        credential_id: { type: [string, "null"] }
+        request_id: { type: string }
+        created_at: { type: integer }
+        updated_at: { type: integer }
     Credential:
       type: object
       description: What the principal is holding, as the service that verified it knows it. Service callers only.

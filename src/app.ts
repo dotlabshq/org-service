@@ -77,6 +77,8 @@ export function createApp(fb: FoldBase): Hono {
           'invitations',
           'scopes',
           'pdp',
+          'principals',
+          'denials',
         ],
       }),
     )

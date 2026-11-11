@@ -47,7 +47,7 @@ export interface ResolveOrgInput {
   /** The caller's token, forwarded to org-service so the PDP sees the acting user. */
   bearer: string
   /** From the verified token: who is calling, and what kind of token it is. */
-  auth: { userId: string; tokenType: 'user' | 'service' | 'assistant'; orgId?: string }
+  auth: { userId: string; tokenType: 'user' | 'service' | 'assistant' | 'machine'; orgId?: string }
   /** `X-Org-Id` as sent. */
   orgRef: string | undefined
   /** `X-Flect-Scope` as sent, if any. */

@@ -249,6 +249,7 @@ await org.registerApp({
 | `access` | `read` or `write`. A credential limited to `read` cannot do a `write` action | `write` |
 | `requires` | `person`: a person's own credential, never an organization's key. `session`: a signed-in person, never any token | anyone |
 | `services` | Service identities that may do it as themselves, with nobody behind the request | none |
+| `deny_kinds` | Kinds of principal the action refuses whatever the role: `agent` (an agent working for a person) and/or `machine` (an organization's key). Reason `kind_not_allowed` | none |
 
 **The manifest is the app's rule set.** Registering makes org-service's record
 equal to it: a changed action is updated, a new one added, one that left the
@@ -280,7 +281,8 @@ the answer for a few seconds and tests names against it. One call per person
 and organization instead of one per action, and the same list tells a screen
 which buttons to show. `POST /authz/check` is the same decision for one action,
 with the reason when it is no: `no_policy`, `insufficient_role`,
-`insufficient_scope`, `person_only`, `session_only`, `service_not_allowed`.
+`insufficient_scope`, `person_only`, `session_only`, `service_not_allowed`,
+`kind_not_allowed`.
 
 A service that cannot reach org-service refuses the request. `can(undefined, …)`
 is `false` on purpose.
@@ -289,10 +291,19 @@ is `false` on purpose.
 
 | Caller's token | The question is about |
 |---|---|
-| A person's | That person, holding their session. They may not name somebody else or describe their credential (`403`) |
+| A person's (signed in) | That person, holding their session. They may not name somebody else or describe their credential (`403`) |
+| A person's API token | That person, holding a **token** limited to its `access`: never a session, so a `requires: session` action refuses it |
+| An agent's | Its **person** (`on_behalf_of`), holding a token, never a session, limited to its `access`. An agent with nobody behind it is nobody: role `none`, no permissions |
+| A machine's (an organization's key) | The key: its `role`, in its one organization, as an `org_key` limited to its `access`. Without an `org_id` or a `role` it is nobody |
 | A service's, with `user_id` | The person it is serving. `credential` says what they presented: `{ kind: 'token', scopes: ['read'] }` |
 | A service's, with `credential.kind: 'org_key'` and `role` | An organization's key, acting with that role. Never a `person` or `session` action |
 | A service's, with neither | The service itself: only the actions that name it in `services` |
+
+**A credential bound to an organization** (`org_id` on the token) answers for
+that one only; asked about another, by id, slug, short id or a scope in it, it is
+nobody: role `none`, nothing allowed. `access: []` may neither read nor write; only
+an absent `access` is no limit. The role cache is keyed by person and scope as
+before; the narrowing is applied after it.
 
 **A credential only limits.** A read-only token of an owner may read; nothing
 lets a key do more than its scope, whatever its role. What a key *is* — whose,
@@ -321,6 +332,29 @@ when the two are not spelled the same. **This check is only worth something in
 a realm that signs with ES256** (`AUTH_SIGNING_KEY`): under the legacy shared
 secret any holder can write itself a token with any `sub`. mTLS between
 services (clave #163) will replace the token as the proof; the rule stays.
+
+### org-service's own routes, and refused decisions (0.13)
+
+`/orgs…`, `/invitations…` and `/apps…` act as the person behind the token
+(`personOf(principal)`: the person, or whom an agent works for):
+
+- **Every write needs a signed-in person** (`isSession`): an API token, the old
+  `assistant` token or an agent gets `403 session_required`. An agent or a token
+  must not be able to change who is in an organization.
+- **Reads** need `read` in the credential's `access`, and a credential bound to
+  one organization sees that one (another is `404`, as for a non-member); the
+  list of "my organizations" is filtered to it.
+- A **machine**, or an agent with nobody behind it, is `403 forbidden` on every
+  one of them: a machine does not manage an organization through this API yet.
+- **Service callers are unchanged.**
+- The pages (`/ui`) call the API in-process with the person's session, and are
+  unaffected.
+
+Every refused `POST /authz/check` is recorded (`authz_denial` aggregate): who
+(kind, actor, for whom, through what), what, where and why, once a minute for the
+same asker, action, scope and reason. It does not slow or fail the answer.
+`GET /orgs/:ref/denials?limit&after` lists them for an organization's owner or
+admin who signed in, newest first, with a `next_cursor`.
 
 ### Roles are remembered for a few seconds
 

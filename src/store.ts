@@ -1,5 +1,5 @@
 import type { FoldBase } from '@baseworks/foldbase'
-import { OrgEvents, ScopeEvents, MembershipEvents, InvitationEvents, AppEvents, AppPolicyEvents } from '@baseworks/org/events'
+import { OrgEvents, ScopeEvents, MembershipEvents, InvitationEvents, AppEvents, AppPolicyEvents, AuthzDenialEvents } from '@baseworks/org/events'
 import type {
   Organization,
   Scope,
@@ -20,6 +20,9 @@ import type {
   CheckResult,
   Credential,
   PermissionSet,
+  AuthzDenialRow,
+  AuthzDenial,
+  DenyKind,
 } from '@baseworks/org'
 import { generateShortId, generateSlug } from '@baseworks/core'
 
@@ -37,9 +40,33 @@ import { generateShortId, generateSlug } from '@baseworks/core'
  * person's word about their own credential.
  */
 export type Principal =
-  | { kind: 'person'; userId: string; credential: Credential }
-  | { kind: 'key'; credential: Credential }
-  | { kind: 'service'; identity: string }
+  | { kind: 'person'; userId: string; credential: Credential; bound?: string; who?: Actor }
+  | { kind: 'key'; credential: Credential; bound?: string; who?: Actor }
+  | { kind: 'service'; identity: string; who?: Actor }
+
+/**
+ * Who is acting, as the token says it (workspace ADR 0004): what a refused
+ * decision records, and what `deny_kinds` is matched against. A `person`
+ * principal with `userId: ''` is nobody: an agent with no person behind it, or
+ * a machine without an organization or a role. It is answered as a
+ * non-member.
+ */
+export interface Actor {
+  kind: 'human' | 'agent' | 'machine' | 'service'
+  actor: string
+  actorId: string
+  onBehalfOf?: string
+  via: string
+  credentialId?: string
+}
+
+/** The kind `deny_kinds` is about; a person who is not an agent is not listed in it. */
+function denyKindOf(who: Principal): DenyKind | null {
+  if (who.kind === 'key') return 'machine'
+  if (who.kind === 'person' && who.who?.kind === 'agent') return 'agent'
+  if (who.kind === 'person' && who.who?.kind === 'machine') return 'machine'
+  return null
+}
 
 /**
  * The org domain, expressed over foldbase. This is the owning-app logic
@@ -101,6 +128,11 @@ function parseMeta(s: string | null | undefined): Record<string, unknown> {
 
 export type Store = ReturnType<typeof createStore>
 
+/** The kinds a stored `deny_kinds` string names; anything else in it is ignored. */
+function denyKindsOf(v: string | null | undefined): DenyKind[] {
+  return [...new Set((v ?? '').split(',').map((k) => k.trim()))].filter((k): k is DenyKind => k === 'agent' || k === 'machine').sort()
+}
+
 export function createStore(fb: FoldBase) {
   // Reads run as the service's own admin identity; the handlers do end-user authz.
   const q = fb.withAuth({ uid: 'org-service', role: 'admin' })
@@ -110,6 +142,7 @@ export function createStore(fb: FoldBase) {
   const invitations = fb.catalog(InvitationEvents)
   const apps = fb.catalog(AppEvents)
   const policies = fb.catalog(AppPolicyEvents)
+  const denials = fb.catalog(AuthzDenialEvents)
 
   async function version(streamId: string): Promise<number> {
     return (await fb.streamVersion(streamId)).version
@@ -612,6 +645,8 @@ export function createStore(fb: FoldBase) {
     access: r.access === 'read' ? 'read' : 'write',
     ...(r.requires === 'person' || r.requires === 'session' ? { requires: r.requires } : {}),
     services: (r.services ?? '').split(',').map((v) => v.trim()).filter(Boolean),
+    // A row written before 0.13 has none: no kind is refused.
+    ...(denyKindsOf(r.deny_kinds).length ? { deny_kinds: denyKindsOf(r.deny_kinds) } : {}),
     created_at: r.created_at, updated_at: r.updated_at,
   })
 
@@ -666,6 +701,7 @@ export function createStore(fb: FoldBase) {
         access: spec.access ?? 'write',
         requires: spec.requires ?? '',
         services: [...new Set(spec.services ?? [])].sort().join(','),
+        denyKinds: [...new Set(spec.deny_kinds ?? [])].sort().join(','),
         at: now,
       } as const
       const row = before.get(action)
@@ -678,6 +714,7 @@ export function createStore(fb: FoldBase) {
         && (row.access ?? 'write') === want.access
         && (row.requires ?? '') === want.requires
         && [...new Set((row.services ?? '').split(',').filter(Boolean))].sort().join(',') === want.services
+        && denyKindsOf(row.deny_kinds).join(',') === want.denyKinds
       if (!same) await policies.emit(row.id, await version(row.id), 'PolicyDeclared', want, { actor })
     }
     // What is left was declared once and is not any more.
@@ -738,6 +775,9 @@ export function createStore(fb: FoldBase) {
         ? { allowed: true, ...base }
         : { allowed: false, ...base, reason: 'service_not_allowed' }
     }
+    // An action may close itself to a kind of principal whatever its role.
+    const kind = denyKindOf(who)
+    if (kind && policy.deny_kinds?.includes(kind)) return { allowed: false, ...base, reason: 'kind_not_allowed' }
     if (policy.requires === 'session' && (who.kind === 'key' || who.credential.kind !== 'session')) {
       return { allowed: false, ...base, reason: 'session_only' }
     }
@@ -756,16 +796,80 @@ export function createStore(fb: FoldBase) {
   async function roleAt(who: Principal, scopeId: string): Promise<{ orgId: string; role: Role | 'none' }> {
     const orgId = await orgOfScope(scopeId)
     if (who.kind === 'service') return { orgId, role: 'none' }
+    // A credential bound to an organization answers for that one only: asked
+    // about another, it is nobody there (the same answer a stranger gets).
+    if (who.bound !== undefined && (await orgRowByRef(who.bound))?.id !== orgId) return { orgId, role: 'none' }
     // A key has no membership: it acts with the role its issuer gave it.
     if (who.kind === 'key') return { orgId, role: who.credential.role ?? 'none' }
+    if (!who.userId) return { orgId, role: 'none' }
     return { orgId, role: (await effectiveRole(who.userId, scopeId)).role }
+  }
+
+  /** The decision and the organization it was about. */
+  async function decide(input: { app: string; action: string; scopeId: string; principal: Principal }): Promise<{ result: CheckResult; orgId: string }> {
+    const { orgId, role } = await roleAt(input.principal, input.scopeId)
+    const row = await policyRow(input.app, input.action)
+    return { result: verdict(row ? toPolicy(row) : undefined, input.principal, role), orgId }
   }
 
   /** May this principal do this action here? Deny-by-default. */
   async function check(input: { app: string; action: string; scopeId: string; principal: Principal }): Promise<CheckResult> {
-    const { role } = await roleAt(input.principal, input.scopeId)
-    const row = await policyRow(input.app, input.action)
-    return verdict(row ? toPolicy(row) : undefined, input.principal, role)
+    return (await decide(input)).result
+  }
+
+  // ── refused decisions ──────────────────────────────────────────────────────
+
+  const DENIAL_WINDOW_MS = 60_000
+  const DENIAL_MAX_KEYS = 10_000
+  const recent = new Map<string, number>()
+
+  /**
+   * Write down that this was refused, at most once a minute for the same
+   * actor, app, action, scope and reason (in this process; a bounded map).
+   * Never throws: recording is not part of the answer.
+   */
+  async function recordDenial(d: { app: string; action: string; scopeId: string; orgId: string; reason: string; who: Actor; requestId: string }): Promise<void> {
+    const now = Date.now()
+    const key = [d.who.actor, d.app, d.action, d.scopeId, d.reason].join('\u0000')
+    const last = recent.get(key)
+    if (last !== undefined && now - last < DENIAL_WINDOW_MS) return
+    if (recent.size >= DENIAL_MAX_KEYS) recent.clear()
+    recent.set(key, now)
+    try {
+      await denials.emit(AuthzDenialEvents.newId(), 0, 'DecisionRefused', {
+        app: d.app, action: d.action, scopeId: d.scopeId, orgId: d.orgId, reason: d.reason,
+        kind: d.who.kind, actor: d.who.actor, actorId: d.who.actorId,
+        onBehalfOf: d.who.onBehalfOf ?? null, via: d.who.via, credentialId: d.who.credentialId ?? null,
+        requestId: d.requestId, at: now,
+      }, { actor: d.who.actor })
+    } catch (err) {
+      recent.delete(key)
+      console.error('[org] could not record a refused decision:', err)
+    }
+  }
+
+  const encodeCursor = (r: { created_at: number; id: string }) => Buffer.from(`${r.created_at}:${r.id}`).toString('base64url')
+  function decodeCursor(c: string): { at: number; id: string } {
+    const [at, ...rest] = Buffer.from(c, 'base64url').toString().split(':')
+    const n = Number(at)
+    if (!Number.isInteger(n) || !rest.length) throw new StoreError(400, 'bad_cursor', 'that cursor is not one this service gave')
+    return { at: n, id: rest.join(':') }
+  }
+
+  /** An organization's refused decisions, newest first. `next_cursor` is null at the end. */
+  async function listDenials(orgId: string, opts: { limit?: number; after?: string } = {}): Promise<{ denials: AuthzDenial[]; next_cursor: string | null }> {
+    const asked = Math.trunc(opts.limit ?? NaN)
+    const limit = Number.isFinite(asked) ? Math.min(Math.max(asked, 1), 200) : 50
+    const cur = opts.after ? decodeCursor(opts.after) : null
+    const res = await q.query<AuthzDenialRow>('authz_denials', {
+      where: cur
+        ? { and: [{ org_id: { eq: orgId } }, { or: [{ created_at: { lt: cur.at } }, { and: [{ created_at: { eq: cur.at } }, { id: { lt: cur.id } }] }] }] }
+        : { org_id: { eq: orgId } },
+      sort: ['-created_at', '-id'],
+      limit: limit + 1,
+    })
+    const page = res.rows.slice(0, limit)
+    return { denials: page, next_cursor: res.rows.length > limit ? encodeCursor(page[page.length - 1]!) : null }
   }
 
   /**
@@ -792,7 +896,7 @@ export function createStore(fb: FoldBase) {
     // scopes
     listScopes, scopeByRef, scopeInOrgByRef, createScope, updateScope, archiveScope, provisionDefaults,
     // PDP
-    effectiveRole, check, permissions, registerManifest, setPolicy, listApps, listPolicies,
+    effectiveRole, orgOfScope, check, decide, permissions, recordDenial, listDenials, registerManifest, setPolicy, listApps, listPolicies,
     // helpers
     toScope,
     _PARENT_KIND: PARENT_KIND,

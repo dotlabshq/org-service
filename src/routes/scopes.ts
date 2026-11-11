@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
 import { requireAuth } from '../lib/auth.js'
+import { actingPerson } from '../lib/acting.js'
 import { StoreError, type Store } from '../store.js'
 import type { Role, ScopeRow } from '@baseworks/org'
 
@@ -18,6 +19,8 @@ function fail(err: unknown): never {
 export function scopesRouter(store: Store) {
   const app = new Hono()
   app.use('*', requireAuth)
+  // Who acts here: the person behind the token, a signed-in one for every write.
+  for (const path of ['/orgs/*']) app.use(path, actingPerson(store))
 
   async function orgCtx(orgRef: string, userId: string): Promise<{ orgId: string; role: Role }> {
     const row = await store.orgRowByRef(orgRef)

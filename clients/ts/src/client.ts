@@ -15,9 +15,14 @@ import type {
   PermissionSet,
   EffectiveRole,
   CheckResult,
+  AuthzDenial,
+  DenyKind,
 } from './types.js'
 
 export type {
+  AuthzDenial,
+  AuthzDenialRow,
+  DenyKind,
   Organization,
   Scope,
   Workspace,
@@ -320,6 +325,18 @@ export class OrgClient {
       ...(input.userId ? { user_id: input.userId } : {}),
       ...(input.credential ? { credential: input.credential } : {}),
     })
+  }
+
+  /**
+   * The refused `check` decisions of an organization, newest first. Needs an
+   * owner or admin who signed in. Page with `after` = the previous answer's
+   * `next_cursor`.
+   */
+  async denials(orgRef: string, opts: { limit?: number; after?: string } = {}): Promise<{ denials: AuthzDenial[]; next_cursor: string | null }> {
+    const q = new URLSearchParams()
+    if (opts.limit) q.set('limit', String(opts.limit))
+    if (opts.after) q.set('after', opts.after)
+    return this.api('GET', `/orgs/${encodeURIComponent(orgRef)}/denials${q.size ? `?${q}` : ''}`)
   }
 
   /**

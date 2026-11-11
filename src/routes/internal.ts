@@ -48,6 +48,8 @@ const ActionSpec = z.union([
     requires: z.enum(['person', 'session']).optional(),
     // A service identity is a client id: no commas, because the list is stored as one string.
     services: z.array(z.string().min(1).regex(/^[^,\s]+$/)).optional(),
+    // Kinds of principal this action refuses whatever the role (0.13).
+    deny_kinds: z.array(z.enum(['agent', 'machine'])).optional(),
   }).strict(),
 ])
 const Manifest = z.object({ name: z.string().min(1), origin: z.string().min(1), actions: z.record(ActionSpec) })

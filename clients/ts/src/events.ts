@@ -161,8 +161,39 @@ export const AppPolicyEvents = defineAggregate('app_policy', {
     access: z.enum(['read', 'write']),
     requires: z.enum(['', 'person', 'session']),
     services: z.string(),
+    // Kinds of principal the action refuses (org-service 0.13): a comma-separated
+    // subset of `agent`, `machine`. Absent on every event written before.
+    denyKinds: z.string().optional(),
     at: z.number().int(),
   }),
   // The app no longer has this action: it left the manifest.
   PolicyRemoved: z.object({ at: z.number().int() }),
+})
+
+// ── refused decisions (org-service 0.13) ──────────────────────────────────────
+
+/**
+ * One stream per refused `POST /authz/check`: who asked, for whom, through
+ * what, and why not. Written by org-service as it answers, so "who tried to do
+ * this and was refused" can be read afterwards. Ids and kinds are the ones
+ * workspace ADR 0004 §6 names.
+ */
+export const AuthzDenialEvents = defineAggregate('authz_denial', {
+  DecisionRefused: z.object({
+    app: z.string().min(1),
+    action: z.string().min(1),
+    /** The scope as it was asked about (id, slug or short id). */
+    scopeId: z.string().min(1),
+    /** The organization it resolved to. */
+    orgId: z.string().min(1),
+    reason: z.string().min(1),
+    kind: z.enum(['human', 'agent', 'machine', 'service']),
+    actor: z.string().min(1),
+    actorId: z.string(),
+    onBehalfOf: z.string().nullable(),
+    via: z.string().min(1),
+    credentialId: z.string().nullable(),
+    requestId: z.string(),
+    at: z.number().int(),
+  }),
 })

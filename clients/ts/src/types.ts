@@ -66,6 +66,26 @@ export interface AppPolicyRow {
   access?: string | null
   requires?: string | null
   services?: string | null
+  /** Null on a row written before 0.13: no kind is refused. Comma-separated `agent`, `machine`. */
+  deny_kinds?: string | null
+  created_at: number
+  updated_at: number
+}
+
+export interface AuthzDenialRow {
+  id: string
+  app: string
+  action: string
+  scope_id: string
+  org_id: string
+  reason: string
+  kind: 'human' | 'agent' | 'machine' | 'service'
+  actor: string
+  actor_id: string
+  on_behalf_of: string | null
+  via: string
+  credential_id: string | null
+  request_id: string
   created_at: number
   updated_at: number
 }
@@ -170,7 +190,15 @@ export interface ActionSpec {
    * nothing it was not named for.
    */
   services?: string[]
+  /**
+   * Kinds of principal this action refuses whatever the role (reason
+   * `kind_not_allowed`): `agent` (an agent working for a person) and/or
+   * `machine` (an organization's key). Absent: none is refused.
+   */
+  deny_kinds?: DenyKind[]
 }
+
+export type DenyKind = 'agent' | 'machine'
 
 export interface AppPolicy {
   id: string
@@ -180,6 +208,8 @@ export interface AppPolicy {
   access: Access
   requires?: Requires
   services: string[]
+  /** Absent when the action refuses no kind. */
+  deny_kinds?: DenyKind[]
   created_at: number
   updated_at: number
 }
@@ -244,6 +274,11 @@ export interface CheckResult {
    * credential is limited to reading and this writes. `person_only` /
    * `session_only`: the action is closed to this kind of credential.
    * `service_not_allowed`: a service asked as itself and is not named for it.
+   * `kind_not_allowed`: the action lists the kind of principal asking
+   * (`deny_kinds`).
    */
-  reason?: 'no_policy' | 'insufficient_role' | 'insufficient_scope' | 'person_only' | 'session_only' | 'service_not_allowed'
+  reason?: 'no_policy' | 'insufficient_role' | 'insufficient_scope' | 'person_only' | 'session_only' | 'service_not_allowed' | 'kind_not_allowed'
 }
+
+/** One refused `POST /authz/check`, as an organization's admin reads it. */
+export type AuthzDenial = AuthzDenialRow

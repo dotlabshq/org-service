@@ -1,5 +1,5 @@
 import { defineProjection, type PolicyDef } from '@baseworks/foldbase'
-import { OrgEvents, ScopeEvents, MembershipEvents, InvitationEvents, AppEvents, AppPolicyEvents } from './events.js'
+import { OrgEvents, ScopeEvents, MembershipEvents, InvitationEvents, AppEvents, AppPolicyEvents, AuthzDenialEvents } from './events.js'
 
 /**
  * Read-model definitions the service registers on boot (idempotent, like
@@ -103,12 +103,33 @@ export const readAppPolicies = defineProjection('app_policies', AppPolicyEvents,
     access: e.access,
     requires: e.requires,
     services: e.services,
+    // NULL on every policy declared before 0.13: no kind is refused.
+    deny_kinds: e.denyKinds as string | null,
     created_at: e.at,
   })),
   PolicyRemoved: on.PolicyRemoved.delete(),
 }))
 
-export const PROJECTIONS = [readOrgs, readScopes, readOrgMembers, readOrgInvitations, readApps, readAppPolicies] as const
+/** Refused `/authz/check` decisions, one row each. */
+export const readAuthzDenials = defineProjection('authz_denials', AuthzDenialEvents, (on) => ({
+  DecisionRefused: on.DecisionRefused.upsert((e) => ({
+    app: e.app,
+    action: e.action,
+    scope_id: e.scopeId,
+    org_id: e.orgId,
+    reason: e.reason,
+    kind: e.kind,
+    actor: e.actor,
+    actor_id: e.actorId,
+    on_behalf_of: e.onBehalfOf,
+    via: e.via,
+    credential_id: e.credentialId,
+    request_id: e.requestId,
+    created_at: e.at,
+  })),
+}))
+
+export const PROJECTIONS = [readOrgs, readScopes, readOrgMembers, readOrgInvitations, readApps, readAppPolicies, readAuthzDenials] as const
 
 /** Permissive policies for the service's own `admin` identity (see ADR 0001). */
 export const POLICIES: PolicyDef[] = [
@@ -118,4 +139,5 @@ export const POLICIES: PolicyDef[] = [
   { name: 'org_invitations', role: 'admin' },
   { name: 'apps', role: 'admin' },
   { name: 'app_policies', role: 'admin' },
+  { name: 'authz_denials', role: 'admin' },
 ]

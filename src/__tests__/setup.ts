@@ -47,9 +47,9 @@ export function makeServiceToken(name = 'svc'): string {
  * Build an isolated org-service app on the shared foldbase. Each app gets a
  * unique tenant so tests don't see each other's events.
  */
-export async function makeTestApp(fb: TestFoldBase) {
+export async function makeTestApp(fb: TestFoldBase, opts: { fetch?: typeof fetch } = {}) {
   const tenant = `t-${randomUUID()}`
-  const client = new FoldBase({ baseUrl: fb.base, token: fb.svcToken, tenant })
+  const client = new FoldBase({ baseUrl: fb.base, token: fb.svcToken, tenant, ...(opts.fetch ? { fetch: opts.fetch } : {}) })
   await registerDefinitions(client)
   const app = createApp(client)
 
@@ -66,6 +66,9 @@ export async function makeTestApp(fb: TestFoldBase) {
   return {
     app,
     tenant,
+    /** The foldbase of this app's tenant, as the service's own identity: to read what was written, or to write what an older release did. */
+    raw: () => new FoldBase({ baseUrl: fb.base, token: fb.svcToken, tenant }).withAuth({ uid: 'org-service', role: 'admin' }),
+    send: req,
     get: (path: string, token?: string) => req('GET', path, undefined, token),
     post: (path: string, body: unknown, token?: string) => req('POST', path, body, token),
     patch: (path: string, body: unknown, token?: string) => req('PATCH', path, body, token),

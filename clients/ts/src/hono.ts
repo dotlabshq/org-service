@@ -138,8 +138,9 @@ export interface RequireOrgOptions extends ResolveOrgOptions {
 
 /**
  * Hono middleware over `resolveOrgContext`. Expects `requireAuth` from
- * @baseworks/auth/hono to have run first. Afterwards the context carries
- * `orgId`, `orgRole`, `bearer` and — when `X-Flect-Scope` named one — `scopeId`.
+ * @baseworks/auth/hono to have run first. It forwards `c.get('realmToken')`
+ * when set (so an API token never travels past the first service), else the
+ * header. Afterwards the context carries `orgId`, `orgRole`, `bearer` and — when `X-Flect-Scope` named one — `scopeId`.
  */
 export function requireOrg(opts: RequireOrgOptions): MiddlewareHandler {
   const scopeHeader = opts.scopeHeader ?? 'X-Flect-Scope'
@@ -149,7 +150,11 @@ export function requireOrg(opts: RequireOrgOptions): MiddlewareHandler {
     const auth = c.get('auth')
     if (!auth) return c.json({ error: 'unauthorized', message: 'requireOrg needs requireAuth before it' }, 401)
 
-    const bearer = (c.req.header('Authorization') ?? '').replace(/^Bearer\s+/i, '')
+    // After `requireAuth` the realm token is what the request ran on: for an API
+    // token (`bwt_…`) that is what auth-service exchanged it for, and it is what
+    // travels on. The API token itself does not go past the first service.
+    const realmToken = (c as { get(k: string): unknown }).get('realmToken')
+    const bearer = typeof realmToken === 'string' && realmToken ? realmToken : (c.req.header('Authorization') ?? '').replace(/^Bearer\s+/i, '')
     c.set('bearer', bearer)
 
     const r = await resolveOrgContext(opts, {

@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { Hono } from 'hono'
+import { http, HttpResponse } from 'msw'
 import { requireOrg } from '../hono.js'
 import { mocks, server, TEST_BASE } from './helpers.js'
 
@@ -81,5 +82,48 @@ describe('requireOrg', () => {
 
   it('401 when nothing authenticated the request first', async () => {
     expect((await get(appWith(null), { 'X-Org-Id': 'acme' })).status).toBe(401)
+  })
+})
+
+describe('requireOrg forwards the realm token', () => {
+  /** What org-service was sent, with the realm token the request ran on (as requireAuth sets it). */
+  function appReal(realmToken: string | undefined) {
+    const app = new Hono()
+    app.use('*', async (c, next) => {
+      c.set('auth', { userId: 'u1', tokenType: 'user' } as never)
+      if (realmToken !== undefined) (c as unknown as { set(k: string, v: string): void }).set('realmToken', realmToken)
+      await next()
+    })
+    app.use('*', requireOrg({ baseUrl: TEST_BASE }))
+    app.get('/whoami', (c) => c.json({ bearer: c.get('bearer') }))
+    return app
+  }
+  const seen: Array<string | null> = []
+  const spy = () => {
+    seen.length = 0
+    server.use(http.get(`${TEST_BASE}/authz/role`, ({ request }) => {
+      seen.push(request.headers.get('authorization'))
+      return HttpResponse.json({ role: 'member', via: { scope_id: ORG_ID, scope_kind: 'org' } })
+    }))
+  }
+
+  it('the realm token goes to org-service and is what is stored as the bearer, not the API token', async () => {
+    spy()
+    const res = await appReal('realm.jwt.token').request('/whoami', { headers: { Authorization: 'Bearer bwt_api-token', 'X-Org-Id': 'acme' } })
+    expect(await res.json()).toEqual({ bearer: 'realm.jwt.token' })
+    expect(seen).toEqual(['Bearer realm.jwt.token'])
+  })
+
+  it('without one the header is used, as before', async () => {
+    spy()
+    const res = await appReal(undefined).request('/whoami', { headers: { Authorization: 'Bearer tok', 'X-Org-Id': 'acme' } })
+    expect(await res.json()).toEqual({ bearer: 'tok' })
+    expect(seen).toEqual(['Bearer tok'])
+  })
+
+  it('an empty realm token is no realm token', async () => {
+    spy()
+    const res = await appReal('').request('/whoami', { headers: { Authorization: 'Bearer tok', 'X-Org-Id': 'acme' } })
+    expect(await res.json()).toEqual({ bearer: 'tok' })
   })
 })

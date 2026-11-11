@@ -266,11 +266,15 @@ declare, is closed rather than quietly open to the whole organization.
 ```ts
 import { can } from '@baseworks/core/permissions'
 import { permissionReader } from '@baseworks/org'
+import { credentialKey } from '@baseworks/auth/principal'
 
 const perms = permissionReader({ ttlSeconds: 30 })
 
 // in a request, with the caller's own token on `org`:
-const set = await perms.read(`${userId}:${orgId}`, () => org.permissions({ app: 'quillpath', scopeId: orgId }))
+// Key the memory on the CREDENTIAL, not the person: a session and a read-only
+// token of the same person must not share an answer.
+const key = `${credentialKey(c.get('auth').principal)}:${orgId}`
+const set = await perms.read(key, () => org.permissions({ app: 'quillpath', scopeId: orgId }))
 if (!can(set, 'deal.delete')) return c.json({ error: 'forbidden' }, 403)
 ```
 

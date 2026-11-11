@@ -58,3 +58,14 @@ export async function boundOrgId(store: Store, c: Context): Promise<string | und
   const org = c.get('auth').principal.org_id
   return org ? ((await store.orgRowByRef(org))?.id ?? '') : undefined
 }
+
+/**
+ * The bearer to pass on to another service on the caller's behalf: what the
+ * request ran on (`realmToken`: after an API token was exchanged, the realm
+ * token), never the raw header, so an API token goes no further than the first
+ * service.
+ */
+export function forwardable(c: Context): string {
+  const realm = (c as unknown as { get(k: string): unknown }).get('realmToken')
+  return typeof realm === 'string' && realm ? realm : (c.req.header('Authorization') ?? '').replace(/^Bearer\s+/i, '')
+}

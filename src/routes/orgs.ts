@@ -3,7 +3,7 @@ import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
 import { isSession } from '@baseworks/auth/principal'
 import { requireAuth } from '../lib/auth.js'
-import { actingPerson, boundOrgId } from '../lib/acting.js'
+import { actingPerson, boundOrgId, forwardable } from '../lib/acting.js'
 import { StoreError, type Store } from '../store.js'
 import { Role } from '@baseworks/org/events'
 import { callerEmail, EmailUnavailable, StoreNotFound } from '../lib/caller-email.js'
@@ -159,7 +159,7 @@ export function orgsRouter(store: Store) {
     const auth = c.get('auth')
     const { orgId } = await requireOrg(c.req.param('ref'), auth.userId, ['owner', 'admin', 'member', 'viewer'])
     const members = await store.listMembers(orgId)
-    const bearer = (c.req.header('Authorization') ?? '').replace(/^Bearer\s+/i, '')
+    const bearer = forwardable(c)
     const profiles = await profilesFor(members.map((m) => m.user_id), bearer)
     return c.json({
       members: members.map((m) => ({ ...m, ...(profiles.get(m.user_id) ?? {}) })),
@@ -229,7 +229,7 @@ export function orgsRouter(store: Store) {
 
   /** The caller's email, or a 409 that says why it could not be determined. */
   async function emailOf(c: { req: { header: (k: string) => string | undefined } }, auth: { userId: string; email?: string }): Promise<string> {
-    const bearer = (c.req.header('Authorization') ?? '').replace(/^Bearer\s+/i, '')
+    const bearer = forwardable(c)
     try {
       return await callerEmail(auth, bearer)
     } catch (err) {
@@ -247,7 +247,7 @@ export function orgsRouter(store: Store) {
     rows: T[],
     c: { req: { header: (k: string) => string | undefined } },
   ): Promise<(T & { invited_by_email?: string; invited_by_name?: string })[]> {
-    const bearer = (c.req.header('Authorization') ?? '').replace(/^Bearer\s+/i, '')
+    const bearer = forwardable(c)
     const profiles = await profilesFor(rows.map((r) => r.invited_by), bearer)
     return rows.map((r) => {
       const p = profiles.get(r.invited_by)

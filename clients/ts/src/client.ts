@@ -370,16 +370,23 @@ export class OrgClient {
  *
  * A service asks org-service what a principal may do once, and answers every
  * check in the next few seconds from memory. `key` says whose answer it is —
- * the user (or key) id and the organization, and the kind of credential when a
- * service handles more than one — so two people never share an entry.
+ * the credential (`credentialKey(principal)`, which carries the person, how
+ * they proved it, what it is limited to and whom it acts for) and the
+ * organization — so two credentials never share an entry.
  *
  * What this costs: a change in someone's role, or in the app's rules, is seen
  * here at most `ttlSeconds` later (default 30). A failed fetch is never
  * remembered and is never an empty set that looks like an answer: it throws,
  * and the caller refuses the request.
  *
+ * **Key it on the credential, not the person** (`credentialKey(principal)` from
+ * `@baseworks/auth/principal`): a session and a read-only token of the same
+ * person must not share an answer, or the token inherits what the session was
+ * just allowed.
+ *
  *   const perms = permissionReader({ ttlSeconds: 30 })
- *   const set = await perms.read(`${userId}:${orgId}`, () => org.permissions({ app: 'quillpath', scopeId: orgId }))
+ *   const key = `${credentialKey(c.get('auth').principal)}:${orgId}`
+ *   const set = await perms.read(key, () => org.permissions({ app: 'quillpath', scopeId: orgId }))
  *   if (!can(set, 'deal.delete')) return c.json({ error: 'forbidden' }, 403)
  */
 export function permissionReader(opts: { ttlSeconds?: number; maxEntries?: number; now?: () => number } = {}) {

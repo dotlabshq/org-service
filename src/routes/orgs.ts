@@ -2,7 +2,7 @@ import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
 import { isSession } from '@baseworks/auth/principal'
-import { requireAuth } from '../lib/auth.js'
+import { auditOf, requireAuth } from '../lib/auth.js'
 import { actingPerson, boundOrgId, forwardable } from '../lib/acting.js'
 import { StoreError, type Store } from '../store.js'
 import { Role } from '@baseworks/org/events'
@@ -45,19 +45,19 @@ export function orgsRouter(store: Store) {
     return allowed.includes(subject)
   }
 
-  async function requireOrg(ref: string, userId: string, roles?: Role[]): Promise<{ orgId: string }> {
+  async function requireOrg(ref: string, userId: string, roles?: Role[]): Promise<{ org_id: string }> {
     const row = await store.orgRowByRef(ref)
     if (!row) throw new StoreError(404, 'not_found')
     if (roles) {
       const role = await store.roleOf(row.id, userId)
       if (!role || !roles.includes(role)) throw new StoreError(403, 'forbidden')
     }
-    return { orgId: row.id }
+    return { org_id: row.id }
   }
 
   app.get('/orgs', async (c) => {
     const auth = c.get('auth')
-    const mine = await store.listOrgsForUser(auth.userId)
+    const mine = await store.listOrgsForUser(auth.user_id)
     // A credential bound to one organization sees that one.
     const bound = await boundOrgId(store, c)
     return c.json({ orgs: bound === undefined ? mine : mine.filter((o) => o.id === bound) })
@@ -66,7 +66,7 @@ export function orgsRouter(store: Store) {
   app.post('/orgs', zValidator('json', z.object({ name: z.string().min(1), slug: slug.optional() })), async (c) => {
     const auth = c.get('auth')
     const input = c.req.valid('json')
-    const org = await store.createOrg({ name: input.name, slug: input.slug, ownerId: auth.userId }).catch(fail)
+    const org = await store.createOrg({ name: input.name, slug: input.slug, owner_id: auth.user_id }, auditOf(c)).catch(fail)
     // The creator is made owner in the same breath; say so, as the list does.
     return c.json({ org: { ...org, role: 'owner' } }, 201)
   })
@@ -87,8 +87,8 @@ export function orgsRouter(store: Store) {
     const row = await store.orgRowByRef(c.req.param('ref'))
     if (!row) return c.json({ error: 'not_found' }, 404)
 
-    if (auth.tokenType !== 'service') {
-      const role = await store.roleOf(row.id, auth.userId)
+    if (auth.token_type !== 'service') {
+      const role = await store.roleOf(row.id, auth.user_id)
       if (!role) return c.json({ error: 'not_found' }, 404)
     }
 
@@ -98,15 +98,15 @@ export function orgsRouter(store: Store) {
 
   app.patch('/orgs/:ref', zValidator('json', z.object({ name: z.string().min(1).optional(), slug: slug.optional() })), async (c) => {
     const auth = c.get('auth')
-    const { orgId } = await requireOrg(c.req.param('ref'), auth.userId, ['owner', 'admin'])
-    const org = await store.updateOrg(orgId, c.req.valid('json'), auth.userId).catch(fail)
+    const { org_id: orgId } = await requireOrg(c.req.param('ref'), auth.user_id, ['owner', 'admin'])
+    const org = await store.updateOrg(orgId, c.req.valid('json'), auditOf(c, { org_id: orgId })).catch(fail)
     return c.json({ org })
   })
 
   app.delete('/orgs/:ref', async (c) => {
     const auth = c.get('auth')
-    const { orgId } = await requireOrg(c.req.param('ref'), auth.userId, ['owner'])
-    await store.archiveOrg(orgId, auth.userId).catch(fail)
+    const { org_id: orgId } = await requireOrg(c.req.param('ref'), auth.user_id, ['owner'])
+    await store.archiveOrg(orgId, auditOf(c, { org_id: orgId })).catch(fail)
     return c.json({ ok: true })
   })
 
@@ -118,10 +118,10 @@ export function orgsRouter(store: Store) {
    */
   app.get('/orgs/:ref/denials', async (c) => {
     const auth = c.get('auth')
-    if (auth.tokenType !== 'service' && !isSession(auth.principal)) {
+    if (auth.token_type !== 'service' && !isSession(auth.principal)) {
       throw new StoreError(403, 'session_required', 'refused decisions are read by a signed-in admin')
     }
-    const { orgId } = await requireOrg(c.req.param('ref'), auth.userId, ['owner', 'admin'])
+    const { org_id: orgId } = await requireOrg(c.req.param('ref'), auth.user_id, ['owner', 'admin'])
     const limit = c.req.query('limit')
     return c.json(await store.listDenials(orgId, {
       ...(limit ? { limit: Number(limit) } : {}),
@@ -133,15 +133,15 @@ export function orgsRouter(store: Store) {
 
   app.patch('/orgs/:ref/metadata', zValidator('json', z.record(z.unknown())), async (c) => {
     const auth = c.get('auth')
-    const { orgId } = await requireOrg(c.req.param('ref'), auth.userId, ['owner', 'admin'])
-    await store.setOrgMetadata(orgId, c.req.valid('json'), [], auth.userId).catch(fail)
+    const { org_id: orgId } = await requireOrg(c.req.param('ref'), auth.user_id, ['owner', 'admin'])
+    await store.setOrgMetadata(orgId, c.req.valid('json'), [], auditOf(c, { org_id: orgId })).catch(fail)
     return c.json({ ok: true })
   })
 
   app.delete('/orgs/:ref/metadata/:key', async (c) => {
     const auth = c.get('auth')
-    const { orgId } = await requireOrg(c.req.param('ref'), auth.userId, ['owner', 'admin'])
-    await store.setOrgMetadata(orgId, {}, [c.req.param('key')], auth.userId).catch(fail)
+    const { org_id: orgId } = await requireOrg(c.req.param('ref'), auth.user_id, ['owner', 'admin'])
+    await store.setOrgMetadata(orgId, {}, [c.req.param('key')], auditOf(c, { org_id: orgId })).catch(fail)
     return c.json({ ok: true })
   })
 
@@ -157,7 +157,7 @@ export function orgsRouter(store: Store) {
    */
   app.get('/orgs/:ref/members', async (c) => {
     const auth = c.get('auth')
-    const { orgId } = await requireOrg(c.req.param('ref'), auth.userId, ['owner', 'admin', 'member', 'viewer'])
+    const { org_id: orgId } = await requireOrg(c.req.param('ref'), auth.user_id, ['owner', 'admin', 'member', 'viewer'])
     const members = await store.listMembers(orgId)
     const bearer = forwardable(c)
     const profiles = await profilesFor(members.map((m) => m.user_id), bearer)
@@ -176,21 +176,21 @@ export function orgsRouter(store: Store) {
    */
   async function orgForMembershipWrite(c: {
     req: { param: (k: string) => string }
-  }, auth: { userId: string; tokenType: string }): Promise<{ orgId: string }> {
-    if (auth.tokenType === 'service') {
-      if (!mayWriteMembership(auth.userId)) throw new StoreError(403, 'forbidden')
+  }, auth: { user_id: string; token_type: string }): Promise<{ org_id: string }> {
+    if (auth.token_type === 'service') {
+      if (!mayWriteMembership(auth.user_id)) throw new StoreError(403, 'forbidden')
       const row = await store.orgRowByRef(c.req.param('ref'))
       if (!row) throw new StoreError(404, 'not_found')
-      return { orgId: row.id }
+      return { org_id: row.id }
     }
-    return requireOrg(c.req.param('ref'), auth.userId, ['owner', 'admin'])
+    return requireOrg(c.req.param('ref'), auth.user_id, ['owner', 'admin'])
   }
 
   app.post('/orgs/:ref/members', zValidator('json', z.object({ user_id: z.string().min(1), role: Role })), async (c) => {
     const auth = c.get('auth')
-    const { orgId } = await orgForMembershipWrite(c, auth)
+    const { org_id: orgId } = await orgForMembershipWrite(c, auth)
     const input = c.req.valid('json')
-    const member = await store.addMember({ orgId, userId: input.user_id, role: input.role, actor: auth.userId }).catch(fail)
+    const member = await store.addMember({ org_id: orgId, user_id: input.user_id, role: input.role }, auditOf(c, { org_id: orgId })).catch(fail)
     return c.json({ member }, 201)
   })
 
@@ -206,9 +206,9 @@ export function orgsRouter(store: Store) {
     zValidator('json', z.object({ role: Role })),
     async (c) => {
       const auth = c.get('auth')
-      const { orgId } = await orgForMembershipWrite(c, auth)
+      const { org_id: orgId } = await orgForMembershipWrite(c, auth)
       const member = await store
-        .changeMemberRole(orgId, c.req.param('userId'), c.req.valid('json').role, auth.userId)
+        .changeMemberRole(orgId, c.req.param('userId'), c.req.valid('json').role, auditOf(c, { org_id: orgId }))
         .catch(fail)
       return c.json({ member })
     },
@@ -216,8 +216,8 @@ export function orgsRouter(store: Store) {
 
   app.delete('/orgs/:ref/members/:userId', async (c) => {
     const auth = c.get('auth')
-    const { orgId } = await orgForMembershipWrite(c, auth)
-    await store.removeMember(orgId, c.req.param('userId'), auth.userId).catch(fail)
+    const { org_id: orgId } = await orgForMembershipWrite(c, auth)
+    await store.removeMember(orgId, c.req.param('userId'), auditOf(c, { org_id: orgId })).catch(fail)
     return c.json({ ok: true })
   })
 
@@ -228,7 +228,7 @@ export function orgsRouter(store: Store) {
   // invited whom.
 
   /** The caller's email, or a 409 that says why it could not be determined. */
-  async function emailOf(c: { req: { header: (k: string) => string | undefined } }, auth: { userId: string; email?: string }): Promise<string> {
+  async function emailOf(c: { req: { header: (k: string) => string | undefined } }, auth: { user_id: string; email?: string }): Promise<string> {
     const bearer = forwardable(c)
     try {
       return await callerEmail(auth, bearer)
@@ -261,7 +261,7 @@ export function orgsRouter(store: Store) {
 
   app.get('/orgs/:ref/invitations', async (c) => {
     const auth = c.get('auth')
-    const { orgId } = await requireOrg(c.req.param('ref'), auth.userId, ['owner', 'admin'])
+    const { org_id: orgId } = await requireOrg(c.req.param('ref'), auth.user_id, ['owner', 'admin'])
     return c.json({ invitations: await withInviter(await store.listInvitations(orgId), c) })
   })
 
@@ -270,10 +270,10 @@ export function orgsRouter(store: Store) {
     zValidator('json', z.object({ email: z.string().min(3).includes('@'), role: Role })),
     async (c) => {
       const auth = c.get('auth')
-      const { orgId } = await requireOrg(c.req.param('ref'), auth.userId, ['owner', 'admin'])
+      const { org_id: orgId } = await requireOrg(c.req.param('ref'), auth.user_id, ['owner', 'admin'])
       const input = c.req.valid('json')
       const invitation = await store
-        .createInvitation({ orgId, email: input.email, role: input.role, actor: auth.userId })
+        .createInvitation({ org_id: orgId, email: input.email, role: input.role, invited_by: auth.user_id }, auditOf(c, { org_id: orgId }))
         .catch(fail)
       return c.json({ invitation }, 201)
     },
@@ -281,8 +281,8 @@ export function orgsRouter(store: Store) {
 
   app.delete('/orgs/:ref/invitations/:id', async (c) => {
     const auth = c.get('auth')
-    const { orgId } = await requireOrg(c.req.param('ref'), auth.userId, ['owner', 'admin'])
-    await store.revokeInvitation(orgId, c.req.param('id'), auth.userId).catch(fail)
+    const { org_id: orgId } = await requireOrg(c.req.param('ref'), auth.user_id, ['owner', 'admin'])
+    await store.revokeInvitation(orgId, c.req.param('id'), auditOf(c, { org_id: orgId })).catch(fail)
     return c.json({ ok: true })
   })
 
@@ -308,7 +308,7 @@ export function orgsRouter(store: Store) {
   app.post('/invitations/:id/accept', async (c) => {
     const auth = c.get('auth')
     const email = await emailOf(c, auth)
-    const member = await store.acceptInvitation(c.req.param('id'), auth.userId, email).catch(fail)
+    const member = await store.acceptInvitation(c.req.param('id'), auth.user_id, email, auditOf(c)).catch(fail)
     return c.json({ member }, 201)
   })
 
@@ -321,7 +321,7 @@ export function orgsRouter(store: Store) {
   app.post('/invitations/:id/decline', async (c) => {
     const auth = c.get('auth')
     const email = await emailOf(c, auth)
-    await store.declineInvitation(c.req.param('id'), auth.userId, email).catch(fail)
+    await store.declineInvitation(c.req.param('id'), auth.user_id, email, auditOf(c)).catch(fail)
     return c.json({ ok: true })
   })
 

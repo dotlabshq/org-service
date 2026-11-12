@@ -18,7 +18,7 @@ export const readOrgs = defineProjection('orgs', OrgEvents, (on) => ({
   OrgCreated: on.OrgCreated.upsert((e) => ({
     name: e.name,
     slug: e.slug,
-    short_id: e.shortId,
+    short_id: e.short_id,
     metadata: e.metadata,
     created_at: e.at,
   })),
@@ -32,27 +32,27 @@ export const readOrgs = defineProjection('orgs', OrgEvents, (on) => ({
 
 export const readScopes = defineProjection('scopes', ScopeEvents, (on) => ({
   ScopeCreated: on.ScopeCreated.upsert((e) => ({
-    org_id: e.orgId,
+    org_id: e.org_id,
     kind: e.kind,
-    parent_id: e.parentId,
+    parent_id: e.parent_id,
     name: e.name,
     slug: e.slug,
-    short_id: e.shortId,
-    is_default: e.isDefault,
+    short_id: e.short_id,
+    is_default: e.is_default,
     created_at: e.at,
   })),
   ScopeUpdated: on.ScopeUpdated.upsert((e) => ({
     name: e.name,
     slug: e.slug,
-    is_default: e.isDefault,
+    is_default: e.is_default,
   })),
   ScopeArchived: on.ScopeArchived.delete(),
 }))
 
 export const readOrgMembers = defineProjection('org_members', MembershipEvents, (on) => ({
   MemberAdded: on.MemberAdded.upsert((e) => ({
-    org_id: e.orgId,
-    user_id: e.userId,
+    org_id: e.org_id,
+    user_id: e.user_id,
     role: e.role,
     created_at: e.at,
   })),
@@ -64,10 +64,10 @@ export const readOrgMembers = defineProjection('org_members', MembershipEvents, 
 
 export const readOrgInvitations = defineProjection('org_invitations', InvitationEvents, (on) => ({
   InvitationCreated: on.InvitationCreated.upsert((e) => ({
-    org_id: e.orgId,
+    org_id: e.org_id,
     email: e.email,
     role: e.role,
-    invited_by: e.invitedBy,
+    invited_by: e.invited_by,
     created_at: e.at,
   })),
   // Accepting, declining or revoking removes the pending row; the events remain
@@ -93,18 +93,18 @@ export const readAppPolicies = defineProjection('app_policies', AppPolicyEvents,
   PolicySet: on.PolicySet.upsert((e) => ({
     app: e.app,
     action: e.action,
-    min_role: e.minRole,
+    min_role: e.min_role,
     created_at: e.at,
   })),
   PolicyDeclared: on.PolicyDeclared.upsert((e) => ({
     app: e.app,
     action: e.action,
-    min_role: e.minRole,
+    min_role: e.min_role,
     access: e.access,
     requires: e.requires,
     services: e.services,
     // NULL on every policy declared before 0.13: no kind is refused.
-    deny_kinds: e.denyKinds as string | null,
+    deny_kinds: e.deny_kinds as string | null,
     created_at: e.at,
   })),
   PolicyRemoved: on.PolicyRemoved.delete(),
@@ -115,16 +115,16 @@ export const readAuthzDenials = defineProjection('authz_denials', AuthzDenialEve
   DecisionRefused: on.DecisionRefused.upsert((e) => ({
     app: e.app,
     action: e.action,
-    scope_id: e.scopeId,
-    org_id: e.orgId,
+    scope_id: e.scope_id,
+    org_id: e.org_id,
     reason: e.reason,
     kind: e.kind,
     actor: e.actor,
-    actor_id: e.actorId,
-    on_behalf_of: e.onBehalfOf,
+    actor_id: e.actor_id,
+    on_behalf_of: e.on_behalf_of,
     via: e.via,
-    credential_id: e.credentialId,
-    request_id: e.requestId,
+    credential_id: e.credential_id,
+    request_id: e.request_id,
     created_at: e.at,
   })),
 }))

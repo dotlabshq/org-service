@@ -36,7 +36,7 @@ export class EmailUnavailable extends Error {
 }
 
 export async function callerEmail(
-  auth: { userId: string; email?: string },
+  auth: { user_id: string; email?: string },
   bearer: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string> {
@@ -45,7 +45,7 @@ export async function callerEmail(
   const base = env['IAM_SERVICE_URL']
   if (!base) throw new EmailUnavailable()
 
-  const hit = cache.get(auth.userId)
+  const hit = cache.get(auth.user_id)
   if (hit && Date.now() - hit.at < TTL_MS) {
     if (hit.email) return hit.email
     throw new StoreNotFound()
@@ -54,7 +54,7 @@ export async function callerEmail(
   let email: string | null = null
   try {
     const res = await fetch(
-      `${base.replace(/\/+$/, '')}/users/lookup?id=${encodeURIComponent(auth.userId)}`,
+      `${base.replace(/\/+$/, '')}/users/lookup?id=${encodeURIComponent(auth.user_id)}`,
       { headers: { authorization: `Bearer ${bearer}` }, signal: AbortSignal.timeout(3000) },
     )
     if (res.ok) {
@@ -67,7 +67,7 @@ export async function callerEmail(
     throw new EmailUnavailable()
   }
 
-  cache.set(auth.userId, { email, at: Date.now() })
+  cache.set(auth.user_id, { email, at: Date.now() })
   if (!email) throw new StoreNotFound()
   return email
 }

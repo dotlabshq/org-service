@@ -114,7 +114,7 @@ export function pagesRouter(api: Hono, opts: { mount: string }) {
       urls,
       returnTo: returnTo === '/' && raw !== '/' ? undefined : returnTo,
       who: who.email,
-      userId: who.sub ?? '',
+      user_id: who.sub ?? '',
       ok: c.req.query('ok'),
       err: c.req.query('err'),
     })

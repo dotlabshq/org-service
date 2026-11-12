@@ -28,7 +28,7 @@ export interface PageContext {
   returnTo?: string
   /** The signed-in person, as far as the token says: an email, or nothing. */
   who?: string
-  userId: string
+  user_id: string
   /** `?ok=` / `?err=` codes from the redirect after a form. */
   ok?: string
   err?: string
@@ -174,7 +174,7 @@ export function membersPage(p: PageContext, org: Org, members: Membership[]): st
   const manage = canManage(org.role)
   const base = `/${encodeURIComponent(org.slug)}/members`
   const rows = members.map((m) => {
-    const self = m.user_id === p.userId
+    const self = m.user_id === p.user_id
     const label = m.name || m.email || m.user_id
     const controls = manage && !self
       ? `<span class="actions">

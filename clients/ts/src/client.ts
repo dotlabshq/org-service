@@ -54,7 +54,9 @@ export interface AuthContext {
 
 export interface OrgClientOptions {
   /** Base URL of org-service (resolved by the SDK, e.g. ORG_SERVICE_URL). */
-  baseUrl: string
+  base_url?: string
+  /** @deprecated Read `base_url`. Accepted until the last caller has moved. */
+  baseUrl?: string
   /** Bearer token — the caller's service or user token. */
   token?: string
   /** Forwarded end-user identity. */
@@ -65,6 +67,8 @@ export interface OrgClientOptions {
    * service's own address with `/api` (or the older `/v1`) replaced by `/_`. A gateway address has
    * no internal routes behind it, on purpose: reach org-service directly.
    */
+  internal_url?: string
+  /** @deprecated Read `internal_url`. Accepted until the last caller has moved. */
   internalUrl?: string
   /** Injectable fetch (tests / non-global environments). */
   fetch?: typeof fetch
@@ -113,9 +117,11 @@ export class OrgClient {
   private readonly internalUrl: string
   private readonly fetchImpl: typeof fetch
   constructor(private readonly opts: OrgClientOptions) {
-    this.baseUrl = opts.baseUrl.replace(/\/$/, '')
+    const base = opts.base_url ?? opts.baseUrl
+    if (!base) throw new Error('OrgClient needs base_url')
+    this.baseUrl = base.replace(/\/$/, '')
     // `/api` is the mount; `/v1` is the older one some callers still name.
-    this.internalUrl = (opts.internalUrl ?? `${this.baseUrl.replace(/\/(api|v1)$/, '')}/_`).replace(/\/$/, '')
+    this.internalUrl = ((opts.internal_url ?? opts.internalUrl) ?? `${this.baseUrl.replace(/\/(api|v1)$/, '')}/_`).replace(/\/$/, '')
     this.fetchImpl = opts.fetch ?? globalThis.fetch
   }
 
@@ -285,7 +291,7 @@ export class OrgClient {
 
   /**
    * The effective role a user holds at a scope (org role, inherited downward).
-   * `userId` naming somebody other than the caller needs a service token.
+   * `user_id` naming somebody other than the caller needs a service token.
    */
   async effectiveRole(scopeId: string, userId?: string): Promise<EffectiveRole> {
     const q = new URLSearchParams({ scope: scopeId, ...(userId ? { user: userId } : {}) })
@@ -297,17 +303,20 @@ export class OrgClient {
    * an action the app never declared is refused (`reason: 'no_policy'`).
    *
    * From a person's token this is about that person. A service may name the
-   * person it is serving (`userId`) and say what they presented
+   * person it is serving (`user_id`) and say what they presented
    * (`credential`), or ask about an organization's key
    * (`credential: { kind: 'org_key', role }`); with neither it asks about
    * itself. Prefer `permissions()` when a request checks more than one thing.
    */
-  async check(input: { app: string; action: string; scopeId: string; userId?: string; credential?: Credential }): Promise<CheckResult> {
+  async check(input: { app: string; action: string; scope_id?: string; user_id?: string; credential?: Credential; /** @deprecated Read `scope_id`. */ scopeId?: string; /** @deprecated Read `user_id`. */ userId?: string }): Promise<CheckResult> {
+    const scope_id = input.scope_id ?? input.scopeId
+    if (!scope_id) throw new Error('check needs scope_id')
+    const user_id = input.user_id ?? input.userId
     return this.api<CheckResult>('POST', '/authz/check', {
       app: input.app,
       action: input.action,
-      scope_id: input.scopeId,
-      ...(input.userId ? { user_id: input.userId } : {}),
+      scope_id,
+      ...(user_id ? { user_id } : {}),
       ...(input.credential ? { credential: input.credential } : {}),
     })
   }
@@ -318,11 +327,14 @@ export class OrgClient {
    * keep it briefly (`permissionReader`), and test it with `can()` from
    * `@baseworks/core/permissions`. Who may ask about whom is as for `check`.
    */
-  async permissions(input: { app: string; scopeId: string; userId?: string; credential?: Credential }): Promise<PermissionSet> {
+  async permissions(input: { app: string; scope_id?: string; user_id?: string; credential?: Credential; /** @deprecated Read `scope_id`. */ scopeId?: string; /** @deprecated Read `user_id`. */ userId?: string }): Promise<PermissionSet> {
+    const scope_id = input.scope_id ?? input.scopeId
+    if (!scope_id) throw new Error('permissions needs scope_id')
+    const user_id = input.user_id ?? input.userId
     return this.api<PermissionSet>('POST', '/authz/permissions', {
       app: input.app,
-      scope_id: input.scopeId,
-      ...(input.userId ? { user_id: input.userId } : {}),
+      scope_id,
+      ...(user_id ? { user_id } : {}),
       ...(input.credential ? { credential: input.credential } : {}),
     })
   }
@@ -375,7 +387,7 @@ export class OrgClient {
  * organization — so two credentials never share an entry.
  *
  * What this costs: a change in someone's role, or in the app's rules, is seen
- * here at most `ttlSeconds` later (default 30). A failed fetch is never
+ * here at most `ttl_seconds` later (default 30). A failed fetch is never
  * remembered and is never an empty set that looks like an answer: it throws,
  * and the caller refuses the request.
  *
@@ -384,14 +396,22 @@ export class OrgClient {
  * person must not share an answer, or the token inherits what the session was
  * just allowed.
  *
- *   const perms = permissionReader({ ttlSeconds: 30 })
+ *   const perms = permissionReader({ ttl_seconds: 30 })
  *   const key = `${credentialKey(c.get('auth').principal)}:${orgId}`
- *   const set = await perms.read(key, () => org.permissions({ app: 'quillpath', scopeId: orgId }))
+ *   const set = await perms.read(key, () => org.permissions({ app: 'quillpath', scope_id: orgId }))
  *   if (!can(set, 'deal.delete')) return c.json({ error: 'forbidden' }, 403)
  */
-export function permissionReader(opts: { ttlSeconds?: number; maxEntries?: number; now?: () => number } = {}) {
-  const ttlMs = Math.max(0, opts.ttlSeconds ?? 30) * 1000
-  const max = opts.maxEntries ?? 10_000
+export function permissionReader(opts: {
+  ttl_seconds?: number
+  max_entries?: number
+  now?: () => number
+  /** @deprecated Read `ttl_seconds`. Accepted until the last caller has moved. */
+  ttlSeconds?: number
+  /** @deprecated Read `max_entries`. Accepted until the last caller has moved. */
+  maxEntries?: number
+} = {}) {
+  const ttlMs = Math.max(0, opts.ttl_seconds ?? opts.ttlSeconds ?? 30) * 1000
+  const max = opts.max_entries ?? opts.maxEntries ?? 10_000
   const now = opts.now ?? Date.now
   const entries = new Map<string, { set: PermissionSet; until: number }>()
   return {

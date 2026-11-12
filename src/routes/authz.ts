@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
-import { requireAuth } from '../lib/auth.js'
+import { auditOf, requireAuth } from '../lib/auth.js'
 import { Role } from '@baseworks/org/events'
 import { personOf, type Principal as AuthPrincipal } from '@baseworks/auth/principal'
 import { StoreError, type Actor, type Principal, type Store } from '../store.js'
@@ -50,15 +50,15 @@ export function authzRouter(store: Store) {
   const app = new Hono()
   app.use('*', requireAuth)
 
-  type Caller = { userId: string; tokenType?: string; principal: AuthPrincipal }
+  type Caller = { user_id: string; token_type?: string; principal: AuthPrincipal }
   type Asked = { user_id?: string | undefined; credential?: z.infer<typeof CredentialBody> | undefined }
 
   /** What a refused decision records about the caller. */
   function actorOf(p: AuthPrincipal): Actor {
     return {
-      kind: p.kind, actor: p.actor, actorId: p.id, via: p.via,
-      ...(p.on_behalf_of ? { onBehalfOf: p.on_behalf_of } : {}),
-      ...(p.credential_id ? { credentialId: p.credential_id } : {}),
+      kind: p.kind, actor: p.actor, actor_id: p.id, via: p.via,
+      ...(p.on_behalf_of ? { on_behalf_of: p.on_behalf_of } : {}),
+      ...(p.credential_id ? { credential_id: p.credential_id } : {}),
     }
   }
 
@@ -70,17 +70,17 @@ export function authzRouter(store: Store) {
    */
   function fromToken(p: AuthPrincipal): Principal {
     const who = actorOf(p)
-    const nobody: Principal = { kind: 'person', userId: '', credential: { kind: 'token' }, who }
+    const nobody: Principal = { kind: 'person', user_id: '', credential: { kind: 'token' }, who }
     const scopes = p.access ? { scopes: p.access } : {}
     const bound = p.org_id ? { bound: p.org_id } : {}
     if (p.kind === 'human') {
       return p.via === 'session'
-        ? { kind: 'person', userId: p.id, credential: { kind: 'session' }, who, ...bound }
-        : { kind: 'person', userId: p.id, credential: { kind: 'token', ...scopes }, who, ...bound }
+        ? { kind: 'person', user_id: p.id, credential: { kind: 'session' }, who, ...bound }
+        : { kind: 'person', user_id: p.id, credential: { kind: 'token', ...scopes }, who, ...bound }
     }
     if (p.kind === 'agent') {
       const person = personOf(p)
-      return person ? { kind: 'person', userId: person, credential: { kind: 'token', ...scopes }, who, ...bound } : nobody
+      return person ? { kind: 'person', user_id: person, credential: { kind: 'token', ...scopes }, who, ...bound } : nobody
     }
     if (p.kind === 'machine') {
       if (!p.org_id || !p.role || !Role.safeParse(p.role).success) return nobody
@@ -91,7 +91,7 @@ export function authzRouter(store: Store) {
 
   /** Who a decision is about, or the reason this caller may not ask that. */
   function principal(auth: Caller, asked: Asked): Principal | { refused: string; status: 400 | 403 } {
-    if (auth.tokenType !== 'service') {
+    if (auth.token_type !== 'service') {
       if (asked.user_id && asked.user_id !== personOf(auth.principal)) return { refused: 'Only a service may ask about another user', status: 403 }
       if (asked.credential && asked.credential.kind !== 'session') return { refused: 'Only a service may describe a credential', status: 403 }
       if (asked.credential?.scopes || asked.credential?.role) return { refused: 'Only a service may describe a credential', status: 403 }
@@ -102,9 +102,9 @@ export function authzRouter(store: Store) {
       if (!asked.credential.role) return { refused: 'An org_key needs the role it acts with', status: 400 }
       return { kind: 'key', credential: asked.credential, who }
     }
-    if (asked.user_id) return { kind: 'person', userId: asked.user_id, credential: asked.credential ?? { kind: 'session' }, who }
+    if (asked.user_id) return { kind: 'person', user_id: asked.user_id, credential: asked.credential ?? { kind: 'session' }, who }
     if (asked.credential) return { refused: 'A credential is somebody\'s: name the user_id it belongs to', status: 400 }
-    return { kind: 'service', identity: auth.userId, who }
+    return { kind: 'service', identity: auth.user_id, who }
   }
 
   app.get('/authz/role', async (c) => {
@@ -113,8 +113,8 @@ export function authzRouter(store: Store) {
     const auth = c.get('auth')
     const named = c.req.query('user')
     // A service asks about whom it names, or about itself (as ever).
-    if (auth.tokenType === 'service') {
-      return c.json(await store.effectiveRole(named || auth.userId, scopeId).catch(fail))
+    if (auth.token_type === 'service') {
+      return c.json(await store.effectiveRole(named || auth.user_id, scopeId).catch(fail))
     }
     const p = auth.principal
     const person = personOf(p)
@@ -149,13 +149,13 @@ export function authzRouter(store: Store) {
       const input = c.req.valid('json')
       const who = principal(c.get('auth'), input)
       if ('refused' in who) return c.json({ error: who.status === 403 ? 'forbidden' : 'bad_request', message: who.refused }, who.status)
-      const { result, orgId } = await store.decide({ app: input.app, action: input.action, scopeId: input.scope_id, principal: who }).catch(fail)
+      const { result, org_id } = await store.decide({ app: input.app, action: input.action, scope_id: input.scope_id, principal: who }).catch(fail)
       if (!result.allowed) {
         // Written down without making the caller wait for it, and never at its expense.
         void store.recordDenial({
-          app: input.app, action: input.action, scopeId: input.scope_id, orgId, reason: result.reason ?? 'refused',
-          who: actorOf(c.get('auth').principal), requestId: c.get('requestId') ?? '',
-        }).catch((err) => console.error('[org] could not record a refused decision:', err))
+          app: input.app, action: input.action, scope_id: input.scope_id, org_id, reason: result.reason ?? 'refused',
+          who: actorOf(c.get('auth').principal), request_id: c.get('request_id') ?? '',
+        }, auditOf(c, { org_id })).catch((err) => console.error('[org] could not record a refused decision:', err))
       }
       return c.json(result)
     },
@@ -176,7 +176,7 @@ export function authzRouter(store: Store) {
       const input = c.req.valid('json')
       const who = principal(c.get('auth'), input)
       if ('refused' in who) return c.json({ error: who.status === 403 ? 'forbidden' : 'bad_request', message: who.refused }, who.status)
-      const res = await store.permissions({ app: input.app, scopeId: input.scope_id, principal: who }).catch(fail)
+      const res = await store.permissions({ app: input.app, scope_id: input.scope_id, principal: who }).catch(fail)
       return c.json(res)
     },
   )

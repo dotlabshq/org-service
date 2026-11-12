@@ -2,7 +2,7 @@ import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
 import { Role } from '@baseworks/org/events'
-import { requireAuth } from '../lib/auth.js'
+import { auditOf, requireAuth } from '../lib/auth.js'
 import { StoreError, type Store } from '../store.js'
 
 function fail(err: unknown): never {
@@ -29,12 +29,12 @@ function fail(err: unknown): never {
  * certificates (mTLS, clave #163) the proof changes and this rule does not:
  * `caller` is whatever the realm says the calling service is.
  */
-export function mayRegisterApp(name: string, caller: { userId: string; tokenType?: string }, env: Record<string, string | undefined> = process.env): boolean {
-  if (caller.tokenType !== 'service') return false
-  if (caller.userId === name) return true
+export function mayRegisterApp(name: string, caller: { user_id: string; token_type?: string }, env: Record<string, string | undefined> = process.env): boolean {
+  if (caller.token_type !== 'service') return false
+  if (caller.user_id === name) return true
   for (const entry of (env['ORG_APP_REGISTRARS'] ?? '').split(',')) {
     const [app, identity] = entry.split(':').map((part) => part.trim())
-    if (app === name && identity && identity === caller.userId) return true
+    if (app === name && identity && identity === caller.user_id) return true
   }
   return false
 }
@@ -75,7 +75,7 @@ export function internalRouter(store: Store) {
    */
   app.get('/all-orgs', async (c) => {
     const auth = c.get('auth')
-    if (auth.tokenType !== 'service') return c.json({ error: 'forbidden' }, 403)
+    if (auth.token_type !== 'service') return c.json({ error: 'forbidden' }, 403)
     return c.json({ orgs: await store.listAllOrgs() })
   })
 
@@ -93,7 +93,7 @@ export function internalRouter(store: Store) {
       if (!mayRegisterApp(manifest.name, auth)) {
         return c.json({ error: 'forbidden', message: `Only the app itself may register "${manifest.name}"` }, 403)
       }
-      const registered = await store.registerManifest(manifest, auth.userId).catch(fail)
+      const registered = await store.registerManifest(manifest, auditOf(c)).catch(fail)
       return c.json({ app: registered }, 201)
     },
   )

@@ -58,7 +58,7 @@ for pages (published at `/org`), and a **root that is not published**
   org-service's own routes go through `actingPerson` (`src/lib/acting.ts`): the
   person behind the token, a signed-in one for every write. Add any new route
   under `/orgs`, `/invitations` or `/apps` and it is guarded; do not read
-  `auth.userId` for an agent's id. Roles go through
+  `auth.user_id` for an agent's id. Roles go through
   `withRoleCache` (`src/lib/role-cache.ts`), which wraps the store so that no
   route has to remember to invalidate — add a new membership write to its
   `WRITES` list.
@@ -118,7 +118,7 @@ const ws   = await org.withAuth({ uid: user.id }).createWorkspace('acme', { name
 
 // PDP — apps register a manifest at boot, then ask before acting:
 await org.registerApp({ name: 'driptab', origin: 'https://driptab.app', actions: { 'invoice.void': 'admin' } })
-const { allowed } = await org.withAuth({ uid: user.id }).check({ app: 'driptab', action: 'invoice.void', scopeId })
+const { allowed } = await org.withAuth({ uid: user.id }).check({ app: 'driptab', action: 'invoice.void', scope_id })
 ```
 
 CLI (`cmd org ls`, `cmd ws`, `cmd proj`, `cmd use`, plus the PDP: `cmd access role

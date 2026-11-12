@@ -1,4 +1,5 @@
 import type { FoldBase } from '@baseworks/foldbase'
+import type { EmitAudit } from '@baseworks/auth/principal'
 import { OrgEvents, ScopeEvents, MembershipEvents, InvitationEvents, AppEvents, AppPolicyEvents, AuthzDenialEvents } from '@baseworks/org/events'
 import type {
   Organization,
@@ -40,24 +41,24 @@ import { generateShortId, generateSlug } from '@baseworks/core'
  * person's word about their own credential.
  */
 export type Principal =
-  | { kind: 'person'; userId: string; credential: Credential; bound?: string; who?: Actor }
+  | { kind: 'person'; user_id: string; credential: Credential; bound?: string; who?: Actor }
   | { kind: 'key'; credential: Credential; bound?: string; who?: Actor }
   | { kind: 'service'; identity: string; who?: Actor }
 
 /**
  * Who is acting, as the token says it (workspace ADR 0004): what a refused
  * decision records, and what `deny_kinds` is matched against. A `person`
- * principal with `userId: ''` is nobody: an agent with no person behind it, or
+ * principal with `user_id: ''` is nobody: an agent with no person behind it, or
  * a machine without an organization or a role. It is answered as a
  * non-member.
  */
 export interface Actor {
   kind: 'human' | 'agent' | 'machine' | 'service'
   actor: string
-  actorId: string
-  onBehalfOf?: string
+  actor_id: string
+  on_behalf_of?: string
   via: string
-  credentialId?: string
+  credential_id?: string
 }
 
 /** The kind `deny_kinds` is about; a person who is not an agent is not listed in it. */
@@ -91,6 +92,14 @@ const RANK: Record<Role | 'none', number> = { none: 0, viewer: 1, member: 2, adm
 export function roleAtLeast(role: Role | 'none', min: Role): boolean {
   return RANK[role] >= RANK[min]
 }
+
+/**
+ * Who caused a write, and the request it belongs to: `auditOf(c, { org_id })`
+ * from `@baseworks/auth/hono` in a route, `serviceAudit('org-service')` where
+ * no request is behind it. Every store function that writes takes one; none
+ * invents an actor (workspace ADR 0004 §6).
+ */
+export type Audit = EmitAudit
 
 export class StoreError extends Error {
   constructor(
@@ -183,7 +192,7 @@ export function createStore(fb: FoldBase) {
     return res.rows.map(toOrg)
   }
 
-  async function createOrg(input: { name: string; slug?: string; ownerId: string }): Promise<Organization> {
+  async function createOrg(input: { name: string; slug?: string; owner_id: string }, audit: Audit): Promise<Organization> {
     const slug = input.slug ?? generateSlug(input.name)
     if ((await q.query<OrgRow>('orgs', { where: { slug: { eq: slug } }, limit: 1 })).rows[0]) {
       throw new StoreError(409, 'slug_taken', `Org slug '${slug}' is taken`)
@@ -193,12 +202,12 @@ export function createStore(fb: FoldBase) {
     await orgs.emit(id, 0, 'OrgCreated', {
       name: input.name,
       slug,
-      shortId: generateShortId(),
+      short_id: generateShortId(),
       metadata: '{}',
       at: now,
-    }, { actor: input.ownerId })
-    await addMember({ orgId: id, userId: input.ownerId, role: 'owner', actor: input.ownerId })
-    await provisionDefaults({ orgId: id, actor: input.ownerId })
+    }, audit)
+    await addMember({ org_id: id, user_id: input.owner_id, role: 'owner' }, audit)
+    await provisionDefaults({ org_id: id }, audit)
     return (await orgById(id))!
   }
 
@@ -212,7 +221,7 @@ export function createStore(fb: FoldBase) {
     return res.rows[0] ? toOrg(res.rows[0]) : null
   }
 
-  async function updateOrg(orgId: string, patch: { name?: string; slug?: string; metadata?: Record<string, unknown> }, actor: string): Promise<Organization> {
+  async function updateOrg(orgId: string, patch: { name?: string; slug?: string; metadata?: Record<string, unknown> }, audit: Audit): Promise<Organization> {
     const row = await q.query<OrgRow>('orgs', { where: { id: { eq: orgId } }, limit: 1 })
     const cur = row.rows[0]
     if (!cur) throw new StoreError(404, 'not_found')
@@ -240,11 +249,11 @@ export function createStore(fb: FoldBase) {
       slug,
       metadata,
       at: Date.now(),
-    }, { actor })
+    }, audit)
     return (await orgById(orgId))!
   }
 
-  async function setOrgMetadata(orgId: string, changes: Record<string, unknown>, remove: string[], actor: string): Promise<void> {
+  async function setOrgMetadata(orgId: string, changes: Record<string, unknown>, remove: string[], audit: Audit): Promise<void> {
     const row = await q.query<OrgRow>('orgs', { where: { id: { eq: orgId } }, limit: 1 })
     const cur = row.rows[0]
     if (!cur) throw new StoreError(404, 'not_found')
@@ -256,16 +265,16 @@ export function createStore(fb: FoldBase) {
       slug: cur.slug,
       metadata: JSON.stringify(meta),
       at: Date.now(),
-    }, { actor })
+    }, audit)
   }
 
   /** Archive the org and its whole scope subtree + memberships. Events persist. */
-  async function archiveOrg(orgId: string, actor: string): Promise<void> {
+  async function archiveOrg(orgId: string, audit: Audit): Promise<void> {
     const wss = await q.query<ScopeRow>('scopes', { where: { parent_id: { eq: orgId }, kind: { eq: 'workspace' } } })
-    for (const ws of wss.rows) await archiveScope(ws.id, actor)
+    for (const ws of wss.rows) await archiveScope(ws.id, audit)
     const mem = await q.query<MemberRow>('org_members', { where: { org_id: { eq: orgId } } })
-    for (const m of mem.rows) await members.emit(m.id, await version(m.id), 'MemberRemoved', {}, { actor })
-    await orgs.emit(orgId, await version(orgId), 'OrgArchived', {}, { actor })
+    for (const m of mem.rows) await members.emit(m.id, await version(m.id), 'MemberRemoved', {}, audit)
+    await orgs.emit(orgId, await version(orgId), 'OrgArchived', {}, audit)
   }
 
   // ── memberships ────────────────────────────────────────────────────────────
@@ -298,7 +307,7 @@ export function createStore(fb: FoldBase) {
     if (owners.rows.length <= 1) throw new StoreError(409, 'last_owner')
   }
 
-  async function changeMemberRole(orgId: string, userId: string, role: Role, actor: string): Promise<Membership> {
+  async function changeMemberRole(orgId: string, userId: string, role: Role, audit: Audit): Promise<Membership> {
     const res = await q.query<MemberRow>('org_members', { where: { org_id: { eq: orgId }, user_id: { eq: userId } }, limit: 1 })
     const row = res.rows[0]
     // Not a member: 404 rather than creating one. Adding somebody is `addMember`,
@@ -306,30 +315,30 @@ export function createStore(fb: FoldBase) {
     if (!row) throw new StoreError(404, 'not_found')
     await refuseIfLastOwner(orgId, userId, role)
     const now = Date.now()
-    await members.emit(row.id, await version(row.id), 'MemberRoleChanged', { role, at: now }, { actor })
+    await members.emit(row.id, await version(row.id), 'MemberRoleChanged', { role, at: now }, audit)
     return toMember({ ...row, role, updated_at: now })
   }
 
-  async function addMember(input: { orgId: string; userId: string; role: Role; actor: string }): Promise<Membership> {
-    const existing = await q.query<MemberRow>('org_members', { where: { org_id: { eq: input.orgId }, user_id: { eq: input.userId } }, limit: 1 })
+  async function addMember(input: { org_id: string; user_id: string; role: Role }, audit: Audit): Promise<Membership> {
+    const existing = await q.query<MemberRow>('org_members', { where: { org_id: { eq: input.org_id }, user_id: { eq: input.user_id } }, limit: 1 })
     const now = Date.now()
     if (existing.rows[0]) {
-      await refuseIfLastOwner(input.orgId, input.userId, input.role)
+      await refuseIfLastOwner(input.org_id, input.user_id, input.role)
       const id = existing.rows[0].id
-      await members.emit(id, await version(id), 'MemberRoleChanged', { role: input.role, at: now }, { actor: input.actor })
+      await members.emit(id, await version(id), 'MemberRoleChanged', { role: input.role, at: now }, audit)
       return toMember({ ...existing.rows[0], role: input.role, updated_at: now })
     }
     const id = MembershipEvents.newId()
-    await members.emit(id, 0, 'MemberAdded', { orgId: input.orgId, userId: input.userId, role: input.role, at: now }, { actor: input.actor })
-    return { id, org_id: input.orgId, user_id: input.userId, role: input.role, created_at: now, updated_at: now }
+    await members.emit(id, 0, 'MemberAdded', { org_id: input.org_id, user_id: input.user_id, role: input.role, at: now }, audit)
+    return { id, org_id: input.org_id, user_id: input.user_id, role: input.role, created_at: now, updated_at: now }
   }
 
-  async function removeMember(orgId: string, userId: string, actor: string): Promise<void> {
+  async function removeMember(orgId: string, userId: string, audit: Audit): Promise<void> {
     const res = await q.query<MemberRow>('org_members', { where: { org_id: { eq: orgId }, user_id: { eq: userId } }, limit: 1 })
     const row = res.rows[0]
     if (!row) throw new StoreError(404, 'not_found')
     await refuseIfLastOwner(orgId, userId, null)
-    await members.emit(row.id, await version(row.id), 'MemberRemoved', {}, { actor })
+    await members.emit(row.id, await version(row.id), 'MemberRemoved', {}, audit)
   }
 
   // ── invitations ────────────────────────────────────────────────────────────
@@ -359,16 +368,17 @@ export function createStore(fb: FoldBase) {
    * a second row that the first acceptance leaves behind as a ghost.
    */
   async function createInvitation(input: {
-    orgId: string
+    org_id: string
     email: string
     role: Role
-    actor: string
-  }): Promise<Invitation> {
+    /** The person who invites: the acting person, whatever credential they used. */
+    invited_by: string
+  }, audit: Audit): Promise<Invitation> {
     const email = normaliseEmail(input.email)
     const now = Date.now()
 
     const existing = await q.query<InvitationRow>('org_invitations', {
-      where: { org_id: { eq: input.orgId }, email: { eq: email } },
+      where: { org_id: { eq: input.org_id }, email: { eq: email } },
       limit: 1,
     })
     if (existing.rows[0]) {
@@ -376,18 +386,18 @@ export function createStore(fb: FoldBase) {
       if (row.role === input.role) return toInvitation(row)
       // Changing the role re-issues rather than editing: the event log should
       // show both decisions, not silently overwrite the first.
-      await invitations.emit(row.id, await version(row.id), 'InvitationRevoked', {}, { actor: input.actor })
+      await invitations.emit(row.id, await version(row.id), 'InvitationRevoked', {}, audit)
     }
 
     const id = InvitationEvents.newId()
     await invitations.emit(
       id, 0, 'InvitationCreated',
-      { orgId: input.orgId, email, role: input.role, invitedBy: input.actor, at: now },
-      { actor: input.actor },
+      { org_id: input.org_id, email, role: input.role, invited_by: input.invited_by, at: now },
+      audit,
     )
     return {
-      id, org_id: input.orgId, email, role: input.role,
-      invited_by: input.actor, created_at: now, updated_at: now,
+      id, org_id: input.org_id, email, role: input.role,
+      invited_by: input.invited_by, created_at: now, updated_at: now,
     }
   }
 
@@ -396,12 +406,12 @@ export function createStore(fb: FoldBase) {
     return res.rows[0] ?? null
   }
 
-  async function revokeInvitation(orgId: string, id: string, actor: string): Promise<void> {
+  async function revokeInvitation(orgId: string, id: string, audit: Audit): Promise<void> {
     const row = await invitationById(id)
     // Scoped to the org in the path: an id alone must not let an admin of one
     // org revoke another org's invitation.
     if (!row || row.org_id !== orgId) throw new StoreError(404, 'not_found')
-    await invitations.emit(id, await version(id), 'InvitationRevoked', {}, { actor })
+    await invitations.emit(id, await version(id), 'InvitationRevoked', {}, audit)
   }
 
   /** Pending invitations addressed to an email, enriched with the org's name. */
@@ -426,14 +436,14 @@ export function createStore(fb: FoldBase) {
    * was addressed to — the id alone is not enough, or anyone who saw an id in a
    * log could join the org.
    */
-  async function acceptInvitation(id: string, userId: string, email: string): Promise<Membership> {
+  async function acceptInvitation(id: string, userId: string, email: string, audit: Audit): Promise<Membership> {
     const row = await invitationById(id)
     if (!row || row.email !== normaliseEmail(email)) throw new StoreError(404, 'not_found')
 
-    const member = await addMember({ orgId: row.org_id, userId, role: row.role, actor: userId })
+    const member = await addMember({ org_id: row.org_id, user_id: userId, role: row.role }, audit)
     // Only after the membership is written: if this crashed first, the invitee
     // would be left with neither a membership nor an invitation to retry.
-    await invitations.emit(id, await version(id), 'InvitationAccepted', { userId, at: Date.now() }, { actor: userId })
+    await invitations.emit(id, await version(id), 'InvitationAccepted', { user_id: userId, at: Date.now() }, audit)
     return member
   }
 
@@ -444,10 +454,10 @@ export function createStore(fb: FoldBase) {
    * Declining is not revoking. It leaves a different event in the log, so a
    * later question — did they say no, or did we withdraw it? — has an answer.
    */
-  async function declineInvitation(id: string, userId: string, email: string): Promise<void> {
+  async function declineInvitation(id: string, userId: string, email: string, audit: Audit): Promise<void> {
     const row = await invitationById(id)
     if (!row || row.email !== normaliseEmail(email)) throw new StoreError(404, 'not_found')
-    await invitations.emit(id, await version(id), 'InvitationDeclined', { userId, at: Date.now() }, { actor: userId })
+    await invitations.emit(id, await version(id), 'InvitationDeclined', { user_id: userId, at: Date.now() }, audit)
   }
 
   // ── scopes ─────────────────────────────────────────────────────────────────
@@ -502,36 +512,35 @@ export function createStore(fb: FoldBase) {
   }
 
   async function createScope(input: {
-    orgId: string
+    org_id: string
     kind: ScopeKind
-    parentId: string
+    parent_id: string
     name: string
     slug?: string
-    isDefault?: boolean
-    actor: string
+    is_default?: boolean
     provision?: boolean
-  }): Promise<Scope> {
+  }, audit: Audit): Promise<Scope> {
     const slug = input.slug ?? generateSlug(input.name)
     const dup = await q.query<ScopeRow>('scopes', {
-      where: { org_id: { eq: input.orgId }, kind: { eq: input.kind }, parent_id: { eq: input.parentId }, slug: { eq: slug } },
+      where: { org_id: { eq: input.org_id }, kind: { eq: input.kind }, parent_id: { eq: input.parent_id }, slug: { eq: slug } },
       limit: 1,
     })
     if (dup.rows[0]) throw new StoreError(409, 'slug_taken', `${input.kind} slug '${slug}' is taken`)
     const id = ScopeEvents.newId()
     const now = Date.now()
     await scopes.emit(id, 0, 'ScopeCreated', {
-      orgId: input.orgId,
+      org_id: input.org_id,
       kind: input.kind,
-      parentId: input.parentId,
+      parent_id: input.parent_id,
       name: input.name,
       slug,
-      shortId: await freshShortId(input.orgId),
-      isDefault: input.isDefault ?? false,
+      short_id: await freshShortId(input.org_id),
+      is_default: input.is_default ?? false,
       at: now,
-    }, { actor: input.actor })
+    }, audit)
     const created: Scope = {
-      id, org_id: input.orgId, parent_id: input.parentId, kind: input.kind,
-      short_id: '', slug, name: input.name, is_default: input.isDefault ?? false,
+      id, org_id: input.org_id, parent_id: input.parent_id, kind: input.kind,
+      short_id: '', slug, name: input.name, is_default: input.is_default ?? false,
       created_at: now, updated_at: now,
     }
     // Chain the default child (workspace→project→environment) when provisioning.
@@ -539,18 +548,18 @@ export function createStore(fb: FoldBase) {
       const child = CHILD_KIND[input.kind]
       if (child) {
         await createScope({
-          orgId: input.orgId, kind: child, parentId: id,
+          org_id: input.org_id, kind: child, parent_id: id,
           name: child === 'project' ? 'Main' : 'Production',
           slug: child === 'project' ? 'main' : 'production',
-          isDefault: true, actor: input.actor, provision: true,
-        })
+          is_default: true, provision: true,
+        }, audit)
       }
     }
     const fresh = await q.query<ScopeRow>('scopes', { where: { id: { eq: id } }, limit: 1 })
     return fresh.rows[0] ? toScope(fresh.rows[0]) : created
   }
 
-  async function updateScope(scopeId: string, patch: { name?: string; slug?: string; isDefault?: boolean }, actor: string): Promise<Scope> {
+  async function updateScope(scopeId: string, patch: { name?: string; slug?: string; is_default?: boolean }, audit: Audit): Promise<Scope> {
     const res = await q.query<ScopeRow>('scopes', { where: { id: { eq: scopeId } }, limit: 1 })
     const cur = res.rows[0]
     if (!cur) throw new StoreError(404, 'not_found')
@@ -564,25 +573,25 @@ export function createStore(fb: FoldBase) {
     await scopes.emit(scopeId, await version(scopeId), 'ScopeUpdated', {
       name: patch.name ?? cur.name,
       slug: patch.slug ?? cur.slug,
-      isDefault: patch.isDefault ?? !!cur.is_default,
+      is_default: patch.is_default ?? !!cur.is_default,
       at: Date.now(),
-    }, { actor })
+    }, audit)
     const fresh = await q.query<ScopeRow>('scopes', { where: { id: { eq: scopeId } }, limit: 1 })
     return toScope(fresh.rows[0]!)
   }
 
   /** Archive a scope and everything beneath it. */
-  async function archiveScope(scopeId: string, actor: string): Promise<void> {
+  async function archiveScope(scopeId: string, audit: Audit): Promise<void> {
     const children = await q.query<ScopeRow>('scopes', { where: { parent_id: { eq: scopeId } } })
-    for (const c of children.rows) await archiveScope(c.id, actor)
-    await scopes.emit(scopeId, await version(scopeId), 'ScopeArchived', {}, { actor })
+    for (const c of children.rows) await archiveScope(c.id, audit)
+    await scopes.emit(scopeId, await version(scopeId), 'ScopeArchived', {}, audit)
   }
 
-  async function provisionDefaults(input: { orgId: string; actor: string }): Promise<void> {
+  async function provisionDefaults(input: { org_id: string }, audit: Audit): Promise<void> {
     await createScope({
-      orgId: input.orgId, kind: 'workspace', parentId: input.orgId,
-      name: 'Default', slug: 'default', isDefault: true, actor: input.actor, provision: true,
-    })
+      org_id: input.org_id, kind: 'workspace', parent_id: input.org_id,
+      name: 'Default', slug: 'default', is_default: true, provision: true,
+    }, audit)
   }
 
   // ── PDP: apps, policies, effective role, check ───────────────────────────────
@@ -679,16 +688,16 @@ export function createStore(fb: FoldBase) {
    * Idempotent: registering the same manifest twice writes nothing the second
    * time.
    */
-  async function registerManifest(manifest: AppManifest, actor: string): Promise<RegisteredApp> {
+  async function registerManifest(manifest: AppManifest, audit: Audit): Promise<RegisteredApp> {
     const now = Date.now()
     const existing = await appRowByName(manifest.name)
     if (existing) {
       if (existing.origin !== manifest.origin) {
-        await apps.emit(existing.id, await version(existing.id), 'AppOriginChanged', { origin: manifest.origin, at: now }, { actor })
+        await apps.emit(existing.id, await version(existing.id), 'AppOriginChanged', { origin: manifest.origin, at: now }, audit)
       }
     } else {
       const id = AppEvents.newId()
-      await apps.emit(id, 0, 'AppRegistered', { name: manifest.name, origin: manifest.origin, at: now }, { actor })
+      await apps.emit(id, 0, 'AppRegistered', { name: manifest.name, origin: manifest.origin, at: now }, audit)
     }
 
     const before = new Map((await q.query<AppPolicyRow>('app_policies', { where: { app: { eq: manifest.name } } })).rows.map((r) => [r.action, r]))
@@ -697,43 +706,43 @@ export function createStore(fb: FoldBase) {
       const want = {
         app: manifest.name,
         action,
-        minRole: spec.min_role,
+        min_role: spec.min_role,
         access: spec.access ?? 'write',
         requires: spec.requires ?? '',
         services: [...new Set(spec.services ?? [])].sort().join(','),
-        denyKinds: [...new Set(spec.deny_kinds ?? [])].sort().join(','),
+        deny_kinds: [...new Set(spec.deny_kinds ?? [])].sort().join(','),
         at: now,
       } as const
       const row = before.get(action)
       before.delete(action)
       if (!row) {
-        await policies.emit(AppPolicyEvents.newId(), 0, 'PolicyDeclared', want, { actor })
+        await policies.emit(AppPolicyEvents.newId(), 0, 'PolicyDeclared', want, audit)
         continue
       }
-      const same = row.min_role === want.minRole
+      const same = row.min_role === want.min_role
         && (row.access ?? 'write') === want.access
         && (row.requires ?? '') === want.requires
         && [...new Set((row.services ?? '').split(',').filter(Boolean))].sort().join(',') === want.services
-        && denyKindsOf(row.deny_kinds).join(',') === want.denyKinds
-      if (!same) await policies.emit(row.id, await version(row.id), 'PolicyDeclared', want, { actor })
+        && denyKindsOf(row.deny_kinds).join(',') === want.deny_kinds
+      if (!same) await policies.emit(row.id, await version(row.id), 'PolicyDeclared', want, audit)
     }
     // What is left was declared once and is not any more.
     for (const row of before.values()) {
-      await policies.emit(row.id, await version(row.id), 'PolicyRemoved', { at: now }, { actor })
+      await policies.emit(row.id, await version(row.id), 'PolicyRemoved', { at: now }, audit)
     }
     return toApp((await appRowByName(manifest.name))!)
   }
 
   /** Explicit override of an action's minimum role. */
-  async function setPolicy(app: string, action: string, minRole: Role, actor: string): Promise<AppPolicy> {
+  async function setPolicy(app: string, action: string, minRole: Role, audit: Audit): Promise<AppPolicy> {
     const now = Date.now()
     const existing = await policyRow(app, action)
     if (existing) {
-      await policies.emit(existing.id, await version(existing.id), 'PolicySet', { app, action, minRole, at: now }, { actor })
+      await policies.emit(existing.id, await version(existing.id), 'PolicySet', { app, action, min_role: minRole, at: now }, audit)
       return toPolicy({ ...existing, min_role: minRole, updated_at: now })
     }
     const pid = AppPolicyEvents.newId()
-    await policies.emit(pid, 0, 'PolicySet', { app, action, minRole, at: now }, { actor })
+    await policies.emit(pid, 0, 'PolicySet', { app, action, min_role: minRole, at: now }, audit)
     return toPolicy((await policyRow(app, action))!)
   }
 
@@ -793,27 +802,27 @@ export function createStore(fb: FoldBase) {
   }
 
   /** The role a principal acts with at a scope, and the organization that scope is in. */
-  async function roleAt(who: Principal, scopeId: string): Promise<{ orgId: string; role: Role | 'none' }> {
+  async function roleAt(who: Principal, scopeId: string): Promise<{ org_id: string; role: Role | 'none' }> {
     const orgId = await orgOfScope(scopeId)
-    if (who.kind === 'service') return { orgId, role: 'none' }
+    if (who.kind === 'service') return { org_id: orgId, role: 'none' }
     // A credential bound to an organization answers for that one only: asked
     // about another, it is nobody there (the same answer a stranger gets).
-    if (who.bound !== undefined && (await orgRowByRef(who.bound))?.id !== orgId) return { orgId, role: 'none' }
+    if (who.bound !== undefined && (await orgRowByRef(who.bound))?.id !== orgId) return { org_id: orgId, role: 'none' }
     // A key has no membership: it acts with the role its issuer gave it.
-    if (who.kind === 'key') return { orgId, role: who.credential.role ?? 'none' }
-    if (!who.userId) return { orgId, role: 'none' }
-    return { orgId, role: (await effectiveRole(who.userId, scopeId)).role }
+    if (who.kind === 'key') return { org_id: orgId, role: who.credential.role ?? 'none' }
+    if (!who.user_id) return { org_id: orgId, role: 'none' }
+    return { org_id: orgId, role: (await effectiveRole(who.user_id, scopeId)).role }
   }
 
   /** The decision and the organization it was about. */
-  async function decide(input: { app: string; action: string; scopeId: string; principal: Principal }): Promise<{ result: CheckResult; orgId: string }> {
-    const { orgId, role } = await roleAt(input.principal, input.scopeId)
+  async function decide(input: { app: string; action: string; scope_id: string; principal: Principal }): Promise<{ result: CheckResult; org_id: string }> {
+    const { org_id, role } = await roleAt(input.principal, input.scope_id)
     const row = await policyRow(input.app, input.action)
-    return { result: verdict(row ? toPolicy(row) : undefined, input.principal, role), orgId }
+    return { result: verdict(row ? toPolicy(row) : undefined, input.principal, role), org_id }
   }
 
   /** May this principal do this action here? Deny-by-default. */
-  async function check(input: { app: string; action: string; scopeId: string; principal: Principal }): Promise<CheckResult> {
+  async function check(input: { app: string; action: string; scope_id: string; principal: Principal }): Promise<CheckResult> {
     return (await decide(input)).result
   }
 
@@ -828,20 +837,23 @@ export function createStore(fb: FoldBase) {
    * actor, app, action, scope and reason (in this process; a bounded map).
    * Never throws: recording is not part of the answer.
    */
-  async function recordDenial(d: { app: string; action: string; scopeId: string; orgId: string; reason: string; who: Actor; requestId: string }): Promise<void> {
+  async function recordDenial(
+    d: { app: string; action: string; scope_id: string; org_id: string; reason: string; who: Actor; request_id: string },
+    audit: Audit,
+  ): Promise<void> {
     const now = Date.now()
-    const key = [d.who.actor, d.app, d.action, d.scopeId, d.reason].join('\u0000')
+    const key = [d.who.actor, d.app, d.action, d.scope_id, d.reason].join('\u0000')
     const last = recent.get(key)
     if (last !== undefined && now - last < DENIAL_WINDOW_MS) return
     if (recent.size >= DENIAL_MAX_KEYS) recent.clear()
     recent.set(key, now)
     try {
       await denials.emit(AuthzDenialEvents.newId(), 0, 'DecisionRefused', {
-        app: d.app, action: d.action, scopeId: d.scopeId, orgId: d.orgId, reason: d.reason,
-        kind: d.who.kind, actor: d.who.actor, actorId: d.who.actorId,
-        onBehalfOf: d.who.onBehalfOf ?? null, via: d.who.via, credentialId: d.who.credentialId ?? null,
-        requestId: d.requestId, at: now,
-      }, { actor: d.who.actor })
+        app: d.app, action: d.action, scope_id: d.scope_id, org_id: d.org_id, reason: d.reason,
+        kind: d.who.kind, actor: d.who.actor, actor_id: d.who.actor_id,
+        on_behalf_of: d.who.on_behalf_of ?? null, via: d.who.via, credential_id: d.who.credential_id ?? null,
+        request_id: d.request_id, at: now,
+      }, audit)
     } catch (err) {
       recent.delete(key)
       console.error('[org] could not record a refused decision:', err)
@@ -878,12 +890,12 @@ export function createStore(fb: FoldBase) {
    * principal and organization, keeps it briefly, and tests it locally — the
    * deciding was done here.
    */
-  async function permissions(input: { app: string; scopeId: string; principal: Principal }): Promise<PermissionSet> {
-    const { orgId, role } = await roleAt(input.principal, input.scopeId)
+  async function permissions(input: { app: string; scope_id: string; principal: Principal }): Promise<PermissionSet> {
+    const { org_id, role } = await roleAt(input.principal, input.scope_id)
     const allowed = (await listPolicies(input.app))
       .filter((policy) => verdict(policy, input.principal, role).allowed)
       .map((policy) => policy.action)
-    return { app: input.app, scope_id: orgId, role: input.principal.kind === 'service' ? 'service' : role, permissions: allowed }
+    return { app: input.app, scope_id: org_id, role: input.principal.kind === 'service' ? 'service' : role, permissions: allowed }
   }
 
   return {

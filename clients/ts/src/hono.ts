@@ -30,16 +30,24 @@ import type { Role } from './types.js'
 
 declare module 'hono' {
   interface ContextVariableMap {
-    orgId: string
-    orgRole: Role | 'service'
+    org_id: string
+    org_role: Role | 'service'
     bearer: string
+    scope_id?: string
+    /** @deprecated Read `org_id`. Set beside it until the last service has moved to snake_case. */
+    orgId: string
+    /** @deprecated Read `org_role`. Set beside it until the last service has moved to snake_case. */
+    orgRole: Role | 'service'
+    /** @deprecated Read `scope_id`. Set beside it until the last service has moved to snake_case. */
     scopeId?: string
   }
 }
 
 export interface ResolveOrgOptions {
   /** org-service base URL, e.g. ORG_SERVICE_URL or the gateway's /v1/org. */
-  baseUrl: string
+  base_url?: string
+  /** @deprecated Read `base_url`. Accepted until the last caller has moved. */
+  baseUrl?: string
   fetch?: typeof fetch
 }
 
@@ -47,7 +55,17 @@ export interface ResolveOrgInput {
   /** The caller's token, forwarded to org-service so the PDP sees the acting user. */
   bearer: string
   /** From the verified token: who is calling, and what kind of token it is. */
-  auth: { userId: string; tokenType: 'user' | 'service' | 'assistant' | 'machine'; orgId?: string }
+  auth: {
+    user_id?: string
+    token_type?: 'user' | 'service' | 'assistant' | 'machine'
+    org_id?: string
+    /** @deprecated Read `user_id`. */
+    userId?: string
+    /** @deprecated Read `token_type`. */
+    tokenType?: 'user' | 'service' | 'assistant' | 'machine'
+    /** @deprecated Read `org_id`. */
+    orgId?: string
+  }
   /** `X-Org-Id` as sent. */
   orgRef: string | undefined
   /** `X-Flect-Scope` as sent, if any. */
@@ -57,9 +75,15 @@ export interface ResolveOrgInput {
 export type ResolvedOrg = {
   ok: true
   /** The canonical org id — the tenant. */
-  orgId: string
-  orgRole: Role | 'service'
+  org_id: string
+  org_role: Role | 'service'
   /** The canonical scope id, when a scope was named. */
+  scope_id?: string
+  /** @deprecated Read `org_id`. Same value, until the last caller has moved. */
+  orgId: string
+  /** @deprecated Read `org_role`. */
+  orgRole: Role | 'service'
+  /** @deprecated Read `scope_id`. */
   scopeId?: string
 }
 
@@ -72,15 +96,19 @@ export type OrgRefusal = {
 
 /** The decision: a canonical org (and scope), or why not. Never throws. */
 export async function resolveOrgContext(opts: ResolveOrgOptions, input: ResolveOrgInput): Promise<ResolvedOrg | OrgRefusal> {
-  const { auth, orgRef, scopeRef } = input
+  const { orgRef, scopeRef } = input
+  const token_type = input.auth.token_type ?? input.auth.tokenType
+  const bound_org = input.auth.org_id ?? input.auth.orgId
+  const base_url = opts.base_url ?? opts.baseUrl
   if (!orgRef) {
     return { ok: false, status: 400, error: 'org_required', message: 'Missing X-Org-Id — run `use <org>` first' }
   }
-  const org = createOrgClient({ baseUrl: opts.baseUrl, token: input.bearer, ...(opts.fetch ? { fetch: opts.fetch } : {}) })
+  if (!base_url) throw new Error('resolveOrgContext needs base_url')
+  const org = createOrgClient({ base_url, token: input.bearer, ...(opts.fetch ? { fetch: opts.fetch } : {}) })
 
   let orgId: string
   let orgRole: Role | 'service'
-  if (auth.tokenType === 'service') {
+  if (token_type === 'service') {
     // A service is a trusted plane caller acting as itself: no membership to
     // check, and therefore no resolution either — it must name the org by its
     // id. A slug from a service would land in a tenant of its own.
@@ -109,14 +137,15 @@ export async function resolveOrgContext(opts: ResolveOrgOptions, input: ResolveO
   // `org_id` on it is a restriction, not a grant: membership was checked
   // above; this checks the restriction. Without it, a token narrowed to org A
   // would work in org B wherever its subject is also a member.
-  if (auth.orgId && auth.orgId !== orgId) {
+  if (bound_org && bound_org !== orgId) {
     return { ok: false, status: 403, error: 'org_mismatch', message: 'This token is restricted to another organisation' }
   }
 
-  if (!scopeRef) return { ok: true, orgId, orgRole }
+  const resolved = { ok: true as const, org_id: orgId, org_role: orgRole, orgId, orgRole }
+  if (!scopeRef) return resolved
   try {
     const scope = await org.scope(orgId, scopeRef)
-    return { ok: true, orgId, orgRole, scopeId: scope.id }
+    return { ...resolved, scope_id: scope.id, scopeId: scope.id }
   } catch (e) {
     if (e instanceof OrgError && e.status === 404) {
       return { ok: false, status: 404, error: 'scope_not_found', message: `No scope ${scopeRef} in this org — run \`use\` again` }
@@ -129,10 +158,12 @@ export interface RequireOrgOptions extends ResolveOrgOptions {
   /**
    * Whether to read `X-Flect-Scope` too and resolve it inside the org.
    * Default true; the header stays optional either way — a missing one sets
-   * no scopeId, a bad one is 404.
+   * no scope_id, a bad one is 404.
    */
   scope?: boolean
   /** The scope header's name. Default `X-Flect-Scope`. */
+  scope_header?: string
+  /** @deprecated Read `scope_header`. Accepted until the last caller has moved. */
   scopeHeader?: string
 }
 
@@ -140,10 +171,11 @@ export interface RequireOrgOptions extends ResolveOrgOptions {
  * Hono middleware over `resolveOrgContext`. Expects `requireAuth` from
  * @baseworks/auth/hono to have run first. It forwards `c.get('realmToken')`
  * when set (so an API token never travels past the first service), else the
- * header. Afterwards the context carries `orgId`, `orgRole`, `bearer` and — when `X-Flect-Scope` named one — `scopeId`.
+ * header. Afterwards the context carries `org_id`, `org_role`, `bearer` and — when `X-Flect-Scope` named one — `scope_id`,
+ * and, deprecated, `orgId`, `orgRole`, `scopeId` with the same values until the last service has moved.
  */
 export function requireOrg(opts: RequireOrgOptions): MiddlewareHandler {
-  const scopeHeader = opts.scopeHeader ?? 'X-Flect-Scope'
+  const scopeHeader = opts.scope_header ?? opts.scopeHeader ?? 'X-Flect-Scope'
   const readScope = opts.scope !== false
 
   return async (c: Context, next: Next) => {
@@ -153,7 +185,7 @@ export function requireOrg(opts: RequireOrgOptions): MiddlewareHandler {
     // After `requireAuth` the realm token is what the request ran on: for an API
     // token (`bwt_…`) that is what auth-service exchanged it for, and it is what
     // travels on. The API token itself does not go past the first service.
-    const realmToken = (c as { get(k: string): unknown }).get('realmToken')
+    const realmToken = (c as { get(k: string): unknown }).get('realm_token') ?? (c as { get(k: string): unknown }).get('realmToken')
     const bearer = typeof realmToken === 'string' && realmToken ? realmToken : (c.req.header('Authorization') ?? '').replace(/^Bearer\s+/i, '')
     c.set('bearer', bearer)
 
@@ -165,9 +197,14 @@ export function requireOrg(opts: RequireOrgOptions): MiddlewareHandler {
     })
     if (!r.ok) return c.json({ error: r.error, message: r.message }, r.status)
 
-    c.set('orgId', r.orgId)
-    c.set('orgRole', r.orgRole)
-    if (r.scopeId) c.set('scopeId', r.scopeId)
+    c.set('org_id', r.org_id)
+    c.set('org_role', r.org_role)
+    c.set('orgId', r.org_id) // @deprecated
+    c.set('orgRole', r.org_role) // @deprecated
+    if (r.scope_id) {
+      c.set('scope_id', r.scope_id)
+      c.set('scopeId', r.scope_id) // @deprecated
+    }
     return next()
   }
 }

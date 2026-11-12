@@ -5,7 +5,7 @@ import { StoreError, type Store } from '../store.js'
 /**
  * Who a request to org-service's own routes acts as (workspace ADR 0004).
  *
- * These routes used to act on `auth.userId`, which for a narrowed token or an
+ * These routes used to act on `auth.user_id`, which for a narrowed token or an
  * agent is not the person, and let every caller that was not a service do
  * what a signed-in person may. Now:
  *
@@ -22,14 +22,14 @@ import { StoreError, type Store } from '../store.js'
  * A service caller is not touched: it keeps what it could do (it has its own
  * rules in each route).
  *
- * `auth.userId` is replaced by that person's id, so the routes below read the
+ * `auth.user_id` is replaced by that person's id, so the routes below read the
  * person without each remembering to ask.
  */
 export function actingPerson(store: Store): MiddlewareHandler {
   return async (c: Context, next: Next) => {
     const auth = c.get('auth')
     const p = auth.principal
-    if (auth.tokenType === 'service') return next()
+    if (auth.token_type === 'service') return next()
 
     const person = personOf(p)
     if (!person) throw new StoreError(403, 'forbidden', 'this credential acts for nobody who could do this')
@@ -48,7 +48,7 @@ export function actingPerson(store: Store): MiddlewareHandler {
       }
     }
 
-    c.set('auth', { ...auth, userId: person })
+    c.set('auth', { ...auth, user_id: person })
     return next()
   }
 }
@@ -61,11 +61,11 @@ export async function boundOrgId(store: Store, c: Context): Promise<string | und
 
 /**
  * The bearer to pass on to another service on the caller's behalf: what the
- * request ran on (`realmToken`: after an API token was exchanged, the realm
+ * request ran on (`realm_token`: after an API token was exchanged, the realm
  * token), never the raw header, so an API token goes no further than the first
  * service.
  */
 export function forwardable(c: Context): string {
-  const realm = (c as unknown as { get(k: string): unknown }).get('realmToken')
+  const realm = (c as unknown as { get(k: string): unknown }).get('realm_token')
   return typeof realm === 'string' && realm ? realm : (c.req.header('Authorization') ?? '').replace(/^Bearer\s+/i, '')
 }

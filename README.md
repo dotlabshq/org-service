@@ -37,7 +37,7 @@ npm i @baseworks/org
 import { OrgClient } from '@baseworks/org'
 
 const org = new OrgClient({
-  baseUrl: 'https://example.com/v1/org',
+  base_url: 'https://example.com/v1/org',
   token: userToken,          // the realm token, forwarded as-is
 })
 
@@ -157,11 +157,53 @@ Bodies are `snake_case` (ADR-043), request and response alike: `short_id`,
 serializers no longer rename anything and a field added to a projection reaches
 the body on its own rather than waiting to be remembered.
 
-TypeScript variables stay camelCase — this is a contract decision, not a code
-style one.
+Since 0.14.0 the same holds in code (workspace ADR 0003): properties of objects
+and types, the auth object (`auth.user_id`, `auth.token_type`), Hono context
+keys (`org_id`, `org_role`, `scope_id`, `request_id`, `realm_token`) and stored
+event payloads. Local variables, functions and types keep TypeScript naming.
 
 **This changed in `@baseworks/org` 1.0.0.** A consumer on 0.x reads `shortId`
 and `organizationId`; both are gone.
+
+### Event payloads are snake_case (0.14.0)
+
+Payload fields are `snake_case` (`org_id`, `parent_id`, `short_id`, `is_default`,
+`user_id`, `invited_by`, `min_role`, `deny_kinds`, `scope_id`, `actor_id`,
+`on_behalf_of`, `credential_id`, `request_id`); event type names and stream types
+are unchanged. History is not rewritten: events written by 0.13 and before keep
+their camelCase payloads, and foldbase (the build with the snake_case fallback,
+`fcbd79f`) reads a snake_case path from a camelCase payload when the snake_case
+key is absent, so the projections fold both.
+
+**Rollback.** A release that writes snake_case payloads must not be rolled back
+to one that does not: 0.13 reads the newer events as NULL columns (`org_id`,
+`user_id`, `min_role` …) until the next rebuild under 0.14. Roll forward.
+
+### Every event says who acted (0.14.0)
+
+Every write takes an `audit` (`auditOf(c, { org_id })` from `@baseworks/auth/hono`):
+the event's `actor` is `user:<id>`, `agent:<name>@<handle>`,
+`machine:<name>@<org id>` or `service:<name>`, `metadata.audit` is the envelope
+(`kind`, `actor`, `actor_id`, `on_behalf_of`, `via`, `credential_id`, `client`,
+`org_id`, `request_id`) and the correlation id is the request id. Before 0.14 the
+actor was the acting person's id; for an agent's request that was the person,
+not the agent. `invited_by` is still the person's id. A refused decision's event
+is the *caller's* (who asked); its payload says whom the decision was about.
+A service registering its manifest (`/_/apps/register`) is `service:<app>`.
+
+### Deprecated names (`@baseworks/org` 2.6.0)
+
+The client keeps accepting, and `requireOrg` keeps setting, the camelCase
+spellings so that billing, invoice, pay, catalog, stripe and ledger work
+unchanged: `baseUrl`, `internalUrl`, `scopeHeader`, `ttlSeconds`, `maxEntries`,
+`check`/`permissions` `{ scopeId, userId }`, the context keys `orgId`, `orgRole`,
+`scopeId`, and `resolveOrgContext`'s `orgId`/`orgRole`/`scopeId` result and
+`auth: { userId, tokenType, orgId }` input. They go when the last service has
+moved. The CLI's saved context (`orgId`, `orgShort`, … in the user's config
+file) is a stored file, not a data field of this service, and is not renamed.
+
+A fix on the way: `PATCH …/workspaces/:ws` with `is_default` was accepted by the
+route and dropped before the store (it read `isDefault`); it now takes effect.
 
 ## Configuration
 
@@ -268,13 +310,13 @@ import { can } from '@baseworks/core/permissions'
 import { permissionReader } from '@baseworks/org'
 import { credentialKey } from '@baseworks/auth/principal'
 
-const perms = permissionReader({ ttlSeconds: 30 })
+const perms = permissionReader({ ttl_seconds: 30 })
 
 // in a request, with the caller's own token on `org`:
 // Key the memory on the CREDENTIAL, not the person: a session and a read-only
 // token of the same person must not share an answer.
-const key = `${credentialKey(c.get('auth').principal)}:${orgId}`
-const set = await perms.read(key, () => org.permissions({ app: 'quillpath', scopeId: orgId }))
+const key = `${credentialKey(c.get('auth').principal)}:${org_id}`
+const set = await perms.read(key, () => org.permissions({ app: 'quillpath', scope_id: org_id }))
 if (!can(set, 'deal.delete')) return c.json({ error: 'forbidden' }, 403)
 ```
 
@@ -366,7 +408,7 @@ The role behind every answer is kept in memory for `ORG_ROLE_CACHE_SECONDS`
 (default `10`, `0` off) and forgotten at once on any membership change made
 through the same instance. With several instances, a change made on one is seen
 by the others within that many seconds; a service's own `permissionReader` adds
-its `ttlSeconds` on top.
+its `ttl_seconds` on top.
 
 Not built: an organization changing an app's rules for itself, and custom roles
 (clave #164). The rule set is per app, for every organization.

@@ -6,11 +6,14 @@ import { defineAggregate } from '@baseworks/foldbase'
  * Shared by the service (typed emit) and tests. Three aggregates:
  *
  *   org         — the organization root (id = read-model key, NOT tenant)
- *   scope       — workspace | project | environment, keyed by `kind` + parentId
+ *   scope       — workspace | project | environment, keyed by `kind` + parent_id
  *   membership  — a (user, org, role) grant; one stream per membership
  *
  * All timestamps are epoch millis carried in the payload (`at`) so folds stay
- * deterministic and independent of server clocks. `metadata` is a JSON string;
+ * deterministic and independent of server clocks. Payload fields are snake_case
+ * (0.14); events written before are camelCase (`orgId`, `userId`, …) and stay so in
+ * the log: foldbase reads a snake_case path from a camelCase payload when the
+ * snake_case key is absent, so the projections fold both. `metadata` is a JSON string;
  * the service merges it before emit (ADR 0001, decision 6).
  */
 
@@ -28,7 +31,7 @@ export const OrgEvents = defineAggregate('org', {
   OrgCreated: z.object({
     name: z.string().min(1),
     slug: z.string().min(1),
-    shortId: z.string().min(1),
+    short_id: z.string().min(1),
     metadata: z.string(), // JSON object, serialized
     at: z.number().int(),
   }),
@@ -47,19 +50,19 @@ export const OrgEvents = defineAggregate('org', {
 
 export const ScopeEvents = defineAggregate('scope', {
   ScopeCreated: z.object({
-    orgId: z.string().min(1),
+    org_id: z.string().min(1),
     kind: ScopeKind,
-    parentId: z.string().min(1), // workspace→orgId, project→wsId, environment→projId
+    parent_id: z.string().min(1), // workspace→org_id, project→wsId, environment→projId
     name: z.string().min(1),
     slug: z.string().min(1),
-    shortId: z.string().min(1),
-    isDefault: z.boolean(),
+    short_id: z.string().min(1),
+    is_default: z.boolean(),
     at: z.number().int(),
   }),
   ScopeUpdated: z.object({
     name: z.string().min(1),
     slug: z.string().min(1),
-    isDefault: z.boolean(),
+    is_default: z.boolean(),
     at: z.number().int(),
   }),
   ScopeArchived: z.object({
@@ -71,8 +74,8 @@ export const ScopeEvents = defineAggregate('scope', {
 
 export const MembershipEvents = defineAggregate('membership', {
   MemberAdded: z.object({
-    orgId: z.string().min(1),
-    userId: z.string().min(1),
+    org_id: z.string().min(1),
+    user_id: z.string().min(1),
     role: Role,
     at: z.number().int(),
   }),
@@ -86,7 +89,7 @@ export const MembershipEvents = defineAggregate('membership', {
 // ── invitation ──────────────────────────────────────────────────────────────
 //
 // A pending grant addressed to an *email* rather than a user id — the piece the
-// membership model can't express, since `MemberAdded` needs a concrete userId up
+// membership model can't express, since `MemberAdded` needs a concrete user_id up
 // front. An owner/admin creates one; the invitee resolves it on their next login
 // (email is matched against the token's `email` claim) and `InvitationAccepted`
 // materializes a `MemberAdded`. One stream per invitation; the row is deleted on
@@ -95,14 +98,14 @@ export const MembershipEvents = defineAggregate('membership', {
 
 export const InvitationEvents = defineAggregate('invitation', {
   InvitationCreated: z.object({
-    orgId: z.string().min(1),
+    org_id: z.string().min(1),
     email: z.string().min(1), // normalized (lowercased, trimmed) by the service
     role: Role,
-    invitedBy: z.string().min(1),
+    invited_by: z.string().min(1),
     at: z.number().int(),
   }),
   InvitationAccepted: z.object({
-    userId: z.string().min(1),
+    user_id: z.string().min(1),
     at: z.number().int(),
   }),
   /**
@@ -112,7 +115,7 @@ export const InvitationEvents = defineAggregate('invitation', {
    * collapsing the two would lose which of them happened.
    */
   InvitationDeclined: z.object({
-    userId: z.string().min(1),
+    user_id: z.string().min(1),
     at: z.number().int(),
   }),
   InvitationRevoked: z.object({}),
@@ -146,7 +149,7 @@ export const AppPolicyEvents = defineAggregate('app_policy', {
   PolicySet: z.object({
     app: z.string().min(1),
     action: z.string().min(1),
-    minRole: Role,
+    min_role: Role,
     at: z.number().int(),
   }),
   // An action as the app's manifest declares it (org-service 0.12). Replaces
@@ -157,13 +160,13 @@ export const AppPolicyEvents = defineAggregate('app_policy', {
   PolicyDeclared: z.object({
     app: z.string().min(1),
     action: z.string().min(1),
-    minRole: Role,
+    min_role: Role,
     access: z.enum(['read', 'write']),
     requires: z.enum(['', 'person', 'session']),
     services: z.string(),
     // Kinds of principal the action refuses (org-service 0.13): a comma-separated
     // subset of `agent`, `machine`. Absent on every event written before.
-    denyKinds: z.string().optional(),
+    deny_kinds: z.string().optional(),
     at: z.number().int(),
   }),
   // The app no longer has this action: it left the manifest.
@@ -183,17 +186,17 @@ export const AuthzDenialEvents = defineAggregate('authz_denial', {
     app: z.string().min(1),
     action: z.string().min(1),
     /** The scope as it was asked about (id, slug or short id). */
-    scopeId: z.string().min(1),
+    scope_id: z.string().min(1),
     /** The organization it resolved to. */
-    orgId: z.string().min(1),
+    org_id: z.string().min(1),
     reason: z.string().min(1),
     kind: z.enum(['human', 'agent', 'machine', 'service']),
     actor: z.string().min(1),
-    actorId: z.string(),
-    onBehalfOf: z.string().nullable(),
+    actor_id: z.string(),
+    on_behalf_of: z.string().nullable(),
     via: z.string().min(1),
-    credentialId: z.string().nullable(),
-    requestId: z.string(),
+    credential_id: z.string().nullable(),
+    request_id: z.string(),
     at: z.number().int(),
   }),
 })

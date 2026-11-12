@@ -341,6 +341,46 @@ export function createStore(fb: FoldBase) {
     await members.emit(row.id, await version(row.id), 'MemberRemoved', {}, audit)
   }
 
+  /**
+   * The organizations this person is the only owner of: the ones that would be
+   * left with nobody to administer them if they went (iam asks before it
+   * removes an account).
+   */
+  async function soleOwnerOrgs(userId: string): Promise<Array<{ id: string; slug: string }>> {
+    const mine = await q.query<MemberRow>('org_members', { where: { user_id: { eq: userId }, role: { eq: 'owner' } } })
+    const out: Array<{ id: string; slug: string }> = []
+    for (const m of mine.rows) {
+      const owners = await q.query<MemberRow>('org_members', { where: { org_id: { eq: m.org_id }, role: { eq: 'owner' } } })
+      if (owners.rows.length <= 1) {
+        const org = await orgById(m.org_id)
+        if (org) out.push({ id: org.id, slug: org.slug })
+      }
+    }
+    return out
+  }
+
+  /**
+   * End every membership of a person who removed their account, and revoke the
+   * invitations addressed to their email. Refuses, writing nothing, while they
+   * are the only owner of an organization. One event per membership and per
+   * invitation, each with the reason.
+   */
+  async function leaveAll(userId: string, email: string | null, audit: Audit): Promise<{ left: number; revoked: number }> {
+    const sole = await soleOwnerOrgs(userId)
+    if (sole.length) throw Object.assign(new StoreError(409, 'sole_owner', 'the person is the only owner of an organization'), { details: { orgs: sole } })
+    const mine = await q.query<MemberRow>('org_members', { where: { user_id: { eq: userId } } })
+    for (const m of mine.rows) await members.emit(m.id, await version(m.id), 'MemberRemoved', { reason: 'account_removed' }, audit)
+    let revoked = 0
+    if (email) {
+      const pending = await q.query<InvitationRow>('org_invitations', { where: { email: { eq: normaliseEmail(email) } } })
+      for (const row of pending.rows) {
+        await invitations.emit(row.id, await version(row.id), 'InvitationRevoked', { reason: 'account_removed' }, audit)
+        revoked++
+      }
+    }
+    return { left: mine.rows.length, revoked }
+  }
+
   // ── invitations ────────────────────────────────────────────────────────────
   //
   // An invitation is a pending intent, not a membership. Accepting one emits a
@@ -902,7 +942,7 @@ export function createStore(fb: FoldBase) {
     // orgs
     orgRowByRef, listOrgsForUser, listAllOrgs, createOrg, getOrg, updateOrg, setOrgMetadata, archiveOrg,
     // members
-    roleOf, listMembers, addMember, changeMemberRole, removeMember,
+    roleOf, listMembers, addMember, changeMemberRole, removeMember, soleOwnerOrgs, leaveAll,
     // invitations
     listInvitations, createInvitation, revokeInvitation, listInvitationsForEmail, acceptInvitation, declineInvitation,
     // scopes

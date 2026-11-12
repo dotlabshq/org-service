@@ -80,6 +80,34 @@ export function internalRouter(store: Store) {
   })
 
   /**
+   * Who may ask about, and end, a person's memberships when they remove their
+   * account: the services named in `ORG_ACCOUNT_CALLERS` (default `iam`, the
+   * service that owns the account).
+   */
+  const mayManageAccounts = (c: { get(k: 'auth'): { user_id: string; token_type?: string } }) => {
+    const auth = c.get('auth')
+    if (auth.token_type !== 'service') return false
+    return (process.env['ORG_ACCOUNT_CALLERS'] ?? 'iam').split(',').map((s) => s.trim()).filter(Boolean).includes(auth.user_id)
+  }
+
+  /** The organizations this person is the only owner of. */
+  app.get('/users/:user_id/sole-owner', async (c) => {
+    if (!mayManageAccounts(c)) return c.json({ error: 'forbidden', message: 'only iam may ask this' }, 403)
+    return c.json({ orgs: await store.soleOwnerOrgs(c.req.param('user_id')) })
+  })
+
+  /**
+   * End every membership of a person who removed their account, and revoke the
+   * invitations addressed to their email. 409 `sole_owner` (with `orgs`) while
+   * they are the only owner of one; nothing is written then.
+   */
+  app.post('/users/:user_id/leave-all', zValidator('json', z.object({ email: z.string().nullish() })), async (c) => {
+    if (!mayManageAccounts(c)) return c.json({ error: 'forbidden', message: 'only iam may do this' }, 403)
+    const r = await store.leaveAll(c.req.param('user_id'), c.req.valid('json').email ?? null, auditOf(c)).catch(fail)
+    return c.json(r)
+  })
+
+  /**
    * An app declares its actions and what each one asks for. Called by the app
    * at boot, idempotently. The manifest is authoritative for the app's own
    * rules: what it changed is updated, what it dropped is removed.

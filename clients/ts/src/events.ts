@@ -83,7 +83,8 @@ export const MembershipEvents = defineAggregate('membership', {
     role: Role,
     at: z.number().int(),
   }),
-  MemberRemoved: z.object({}),
+  // `reason` (0.15): `account_removed` when the person removed their account.
+  MemberRemoved: z.object({ reason: z.string().min(1).optional() }),
 })
 
 // ── invitation ──────────────────────────────────────────────────────────────
@@ -118,7 +119,8 @@ export const InvitationEvents = defineAggregate('invitation', {
     user_id: z.string().min(1),
     at: z.number().int(),
   }),
-  InvitationRevoked: z.object({}),
+  // `reason` (0.15): `account_removed` when the invitee removed their account.
+  InvitationRevoked: z.object({ reason: z.string().min(1).optional() }),
 })
 
 // ── app registry + policy (the PDP) ───────────────────────────────────────────

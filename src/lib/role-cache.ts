@@ -61,7 +61,7 @@ export function createRoleCache(env: Record<string, string | undefined> = proces
 
 /** The store writes after which a remembered role may be wrong. */
 const WRITES = [
-  'createOrg', 'archiveOrg', 'addMember', 'changeMemberRole', 'removeMember', 'acceptInvitation',
+  'createOrg', 'archiveOrg', 'addMember', 'changeMemberRole', 'removeMember', 'acceptInvitation', 'leaveAll',
   'createScope', 'archiveScope',
 ] as const satisfies ReadonlyArray<keyof Store>
 

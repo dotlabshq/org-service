@@ -31,7 +31,7 @@ export async function registerDefinitions(fb: FoldBase): Promise<void> {
 
 /** A store's refusal becomes its own status and code; anything else is a 500 that says nothing. */
 const onError = (err: Error, c: Context) => {
-  if (err instanceof StoreError) return c.json({ error: err.code, message: err.message }, err.status as never)
+  if (err instanceof StoreError) return c.json({ error: err.code, message: err.message, ...((err as { details?: object }).details ?? {}) }, err.status as never)
   const status = (err as { status?: number }).status
   if (typeof status === 'number' && status >= 400 && status < 600) {
     return c.json({ error: (err as { code?: string }).code ?? 'error', message: err.message }, status as never)

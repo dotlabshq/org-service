@@ -191,6 +191,19 @@ not the agent. `invited_by` is still the person's id. A refused decision's event
 is the *caller's* (who asked); its payload says whom the decision was about.
 A service registering its manifest (`/_/apps/register`) is `service:<app>`.
 
+### When a person removes their account (0.15.0)
+
+Two internal routes, for **iam only** (a service token named in `ORG_ACCOUNT_CALLERS`,
+default `iam`; nobody else, not even another service, and never from `/api`):
+
+- `GET /_/users/:user_id/sole-owner` → `{ orgs: [{ id, slug }] }`: the organizations
+  this person alone owns.
+- `POST /_/users/:user_id/leave-all` `{ email? }` → `{ left, revoked }`: ends every
+  membership (`MemberRemoved`, `reason: account_removed`) and revokes the pending
+  invitations addressed to `email` (`InvitationRevoked`, same reason). Invitations the
+  person sent stay. 409 `sole_owner` with `orgs`, writing nothing, while they are the
+  only owner of one. Events are `service:iam`'s, with the envelope.
+
 ### Deprecated names (`@baseworks/org` 2.6.0)
 
 The client keeps accepting, and `requireOrg` keeps setting, the camelCase

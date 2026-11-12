@@ -186,7 +186,7 @@ describe('invitations', () => {
 
     const revoked = await browser(OWNER).post(`/ui/acme/invitations/${id}/revoke`)
     expect(location(revoked)).toBe('/org/acme/invitations?ok=revoked')
-    expect(await (await browser(OWNER).get('/ui/acme/invitations')).text()).toContain('No invitations are waiting.')
+    expect(await (await browser(OWNER).get('/ui/acme/invitations')).text()).toContain('Acme has sent no invitations.')
   })
 
   it('the invitee accepts on a page of their own and lands in the organization', async () => {

@@ -428,6 +428,18 @@ Not built: an organization changing an app's rules for itself, and custom roles
 
 ## Pages
 
+### Your invitations are on every page (0.16.0)
+
+When the signed-in person has invitations waiting (the same data as `GET /api/invitations`,
+read once per page render), every org page carries a line in its header: one invitation reads
+"You're invited to <org> as <role>" with Accept and Decline; several read "You have N
+invitations" and link to `/org/choose`; none, nothing. The Invitations tab has **To you**
+(Accept/Decline, only when there are any) above **Sent by <org>** (what this organization
+sent; its empty text says so). `/choose`, the accept page and the Invitations tab do not
+repeat the header. Only a signed-in **session** sees or acts on them: an API token, an agent,
+a key or a service is shown nothing, and the API refuses them (`accept`/`decline` answer 403 to a
+service token as well as `session_required` to the others). Org names are escaped; no script.
+
 Everything a person does with an organization, served by this service. **A
 product does not write these screens; it links to them** on its own host, and
 its gateway sends `/org/*` to this service's `/ui`:

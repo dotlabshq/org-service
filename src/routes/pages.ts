@@ -1,6 +1,7 @@
 import { Hono, type Context } from 'hono'
 import { getCookie } from 'hono/cookie'
 import { brand, pagePrefs, PAGE_HEADERS, returnOrigins, safeReturnTo } from '@baseworks/core/pages'
+import { isSession, principalOf } from '@baseworks/auth/principal'
 import type { Invitation, Membership, Organization, Role } from '@baseworks/org'
 import { ROLES } from '@baseworks/org/events'
 import { publicUrls } from '../lib/urls.js'
@@ -18,14 +19,15 @@ type Vars = { Variables: { page: PageContext; token: string } }
 type Ctx = Context<Vars>
 
 /** The `sub` and `email` a token carries. Read, not verified: the API verifies it on every call below. */
-function claims(token: string): { sub?: string; email?: string } {
+function claims(token: string): { sub?: string; email?: string; session: boolean } {
   try {
     const seg = token.split('.')[1] ?? ''
     const json = Buffer.from(seg.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8')
     const p = JSON.parse(json) as Record<string, unknown>
-    return { sub: typeof p['sub'] === 'string' ? p['sub'] : undefined, email: typeof p['email'] === 'string' ? p['email'] : undefined }
+    // Whether this is a signed-in person (a session) and not an API token, an agent, a key or a service.
+    return { sub: typeof p['sub'] === 'string' ? p['sub'] : undefined, email: typeof p['email'] === 'string' ? p['email'] : undefined, session: isSession(principalOf(p)) }
   } catch {
-    return {}
+    return { session: false }
   }
 }
 
@@ -105,6 +107,14 @@ export function pagesRouter(api: Hono, opts: { mount: string }) {
     const returnTo = raw ? safeReturnTo(raw, returnOrigins(env(), 'ORG_RETURN_ORIGINS')) : undefined
 
     const who = claims(token)
+    // The invitations waiting for this person: read once per request, and only
+    // for a signed-in person (the API accepts one from nothing else). Any
+    // failure is "none": a header must never break a page.
+    let waiting: Invitation[] = []
+    if (who.session) {
+      const inv = await call<{ invitations: Invitation[] }>({ get: () => token } as unknown as Ctx, 'GET', '/invitations')
+      if (inv.status === 200) waiting = inv.data.invitations ?? []
+    }
     c.set('token', token)
     c.set('page', {
       lang: prefs.lang,
@@ -115,6 +125,7 @@ export function pagesRouter(api: Hono, opts: { mount: string }) {
       returnTo: returnTo === '/' && raw !== '/' ? undefined : returnTo,
       who: who.email,
       user_id: who.sub ?? '',
+      invitations: waiting,
       ok: c.req.query('ok'),
       err: c.req.query('err'),
     })

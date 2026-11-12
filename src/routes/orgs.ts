@@ -307,6 +307,8 @@ export function orgsRouter(store: Store) {
    */
   app.post('/invitations/:id/accept', async (c) => {
     const auth = c.get('auth')
+    // An invitation is a person's to accept (ADR 0004): a service is not one, whatever its token says about an email.
+    if (auth.token_type === 'service') throw new StoreError(403, 'forbidden', 'a service does not accept invitations')
     const email = await emailOf(c, auth)
     const member = await store.acceptInvitation(c.req.param('id'), auth.user_id, email, auditOf(c)).catch(fail)
     return c.json({ member }, 201)
@@ -320,6 +322,7 @@ export function orgsRouter(store: Store) {
    */
   app.post('/invitations/:id/decline', async (c) => {
     const auth = c.get('auth')
+    if (auth.token_type === 'service') throw new StoreError(403, 'forbidden', 'a service does not decline invitations')
     const email = await emailOf(c, auth)
     await store.declineInvitation(c.req.param('id'), auth.user_id, email, auditOf(c)).catch(fail)
     return c.json({ ok: true })

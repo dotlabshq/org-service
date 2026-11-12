@@ -29,6 +29,8 @@ export interface PageContext {
   /** The signed-in person, as far as the token says: an email, or nothing. */
   who?: string
   user_id: string
+  /** The invitations waiting for the signed-in person (a session only; none for anything else). Read once per request. */
+  invitations?: Invitation[]
   /** `?ok=` / `?err=` codes from the redirect after a form. */
   ok?: string
   err?: string
@@ -59,11 +61,12 @@ export function leaveTo(p: PageContext, org: { id: string; slug: string }): stri
   return absolute ? url.toString() : `${url.pathname}${url.search}${url.hash}`
 }
 
-function frame(p: PageContext, opts: { title: string; body: string; wide?: boolean }): string {
+function frame(p: PageContext, opts: { title: string; body: string; wide?: boolean; quiet?: boolean }): string {
   const home = p.returnTo ?? p.brand.homeUrl
   return layout({
     title: opts.title,
-    body: opts.body,
+    // `quiet`: a page that already is the invitations (choose, the accept page, the Invitations tab) does not say it twice.
+    body: `${opts.quiet ? '' : inviteBanner(p)}${opts.body}`,
     brand: p.brand,
     lang: p.lang,
     theme: p.theme,
@@ -74,6 +77,41 @@ function frame(p: PageContext, opts: { title: string; body: string; wide?: boole
       signOutHref: p.urls.auth(`/logout?returnTo=${encodeURIComponent(p.brand.homeUrl)}`),
     },
   })
+}
+
+/**
+ * The line every page carries while somebody has invited the signed-in person:
+ * one invitation says which and offers Accept and Decline; several say how many
+ * and link to the page that lists them. Nothing when there are none.
+ */
+function inviteBanner(p: PageContext): string {
+  const list = p.invitations ?? []
+  if (list.length === 0) return ''
+  const { t } = p
+  if (list.length > 1) {
+    return `    <p class="note invite" role="status">${t('youHaveInvitations', { n: list.length })} <a href="${e(href(p, '/choose'))}">${t('seeInvitations')}</a></p>\n`
+  }
+  const inv = list[0]!
+  const org = inv.org_name ?? inv.org_slug ?? ''
+  const id = encodeURIComponent(inv.id)
+  return `    <div class="note invite" role="status">
+      <span>${t('youAreInvited', { org, role: roleName(p, inv.role) })}</span>
+      <form method="POST" action="${e(p.urls.ui(`/invitations/${id}/accept`))}">${hiddenReturn(p)}<button class="btn sm primary" type="submit">${t('accept')}</button></form>
+      <form method="POST" action="${e(p.urls.ui(`/invitations/${id}/decline`))}">${hiddenReturn(p)}<button class="btn sm" type="submit">${t('decline')}</button></form>
+    </div>\n`
+}
+
+/** Invitations addressed to the person, one row each, with Accept and Decline. */
+function toYouRows(p: PageContext, list: Invitation[]): string {
+  const { t } = p
+  return list.map((inv) => `      <div class="row">
+        <span class="av">${e(initials(inv.org_name ?? inv.org_slug ?? '?'))}</span>
+        <span class="main"><span class="name">${e(inv.org_name ?? inv.org_slug ?? '')}</span><div class="sub">${t('invitedAs', { role: roleName(p, inv.role) })}</div></span>
+        <span class="actions">
+          <form method="POST" action="${e(p.urls.ui(`/invitations/${encodeURIComponent(inv.id)}/decline`))}">${hiddenReturn(p)}<button class="btn sm" type="submit">${t('decline')}</button></form>
+          <form method="POST" action="${e(p.urls.ui(`/invitations/${encodeURIComponent(inv.id)}/accept`))}">${hiddenReturn(p)}<button class="btn sm primary" type="submit">${t('accept')}</button></form>
+        </span>
+      </div>`).join('\n')
 }
 
 const hiddenReturn = (p: PageContext) =>
@@ -129,6 +167,7 @@ export function choosePage(p: PageContext, data: { orgs: Org[]; invitations: Inv
 
   return frame(p, {
     title: t('chooseTitle'),
+    quiet: true,
     body: `    <div class="stack" style="margin-bottom:18px">
       <h1>${t('chooseTitle')}</h1>
       ${p.who ? `<p>${t('signedInAs', { who: p.who })}</p>` : ''}
@@ -216,10 +255,16 @@ export function invitationsPage(p: PageContext, org: Org, invitations: Invitatio
       </div>`
   }).join('\n')
 
+  const toYou = p.invitations ?? []
   return frame(p, {
     title: `${t('tabInvitations')} · ${org.name}`,
     wide: true,
+    quiet: true,
     body: `${orgHead(p, org, 'invitations')}
+    ${toYou.length ? `<div class="card">
+      <header><h2>${t('toYou')}</h2><span class="hint">${t('waiting', { n: toYou.length })}</span></header>
+${toYouRows(p, toYou)}
+    </div>` : ''}
     <div class="card">
       <header><h2>${t('inviteTitle')}</h2></header>
       <div class="body">
@@ -233,8 +278,8 @@ export function invitationsPage(p: PageContext, org: Org, invitations: Invitatio
       </div>
     </div>
     <div class="card">
-      <header><h2>${t('pending')}</h2>${invitations.length ? `<span class="hint">${t('notAccepted', { n: invitations.length })}</span>` : ''}</header>
-${rows || `      <div class="empty">${t('nonePending')}</div>`}
+      <header><h2>${t('sentBy', { org: org.name })}</h2>${invitations.length ? `<span class="hint">${t('notAccepted', { n: invitations.length })}</span>` : ''}</header>
+${rows || `      <div class="empty">${t('nonePending', { org: org.name })}</div>`}
     </div>`,
   })
 }
@@ -249,6 +294,7 @@ export function acceptPage(p: PageContext, inv: Invitation): string {
   const id = encodeURIComponent(inv.id)
   return frame(p, {
     title: t('joinTitle', { org }),
+    quiet: true,
     body: `    <div class="card"><div class="body center">
       <span class="av lg">${e(initials(org))}</span>
       <h1>${t('joinTitle', { org })}</h1>
@@ -265,6 +311,7 @@ export function invitationProblemPage(p: PageContext, problem: 'gone' | 'no_emai
   const { t } = p
   return frame(p, {
     title: t('invitations'),
+    quiet: true,
     body: `    <div class="card"><div class="body">
       <h1>${t('invitations')}</h1>
       <p class="note err" role="alert">${t(problem === 'gone' ? 'inviteGone' : 'inviteNoEmail')}</p>

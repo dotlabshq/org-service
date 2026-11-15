@@ -1,5 +1,5 @@
 import { defineProjection, type PolicyDef } from '@baseworks/foldbase'
-import { OrgEvents, ScopeEvents, MembershipEvents, InvitationEvents, AppEvents, AppPolicyEvents, AuthzDenialEvents } from './events.js'
+import { OrgEvents, ScopeEvents, MembershipEvents, InvitationEvents, AppEvents, AppPolicyEvents, AuthzDenialEvents, AgentStandingEvents, MemberAgentsEvents } from './events.js'
 
 /**
  * Read-model definitions the service registers on boot (idempotent, like
@@ -28,6 +28,8 @@ export const readOrgs = defineProjection('orgs', OrgEvents, (on) => ({
     metadata: e.metadata,
   })),
   OrgArchived: on.OrgArchived.delete(),
+  // NULL on every organization that never chose: `open`.
+  AgentPolicySet: on.AgentPolicySet.upsert((e) => ({ agent_policy: e.agent_policy })),
 }))
 
 export const readScopes = defineProjection('scopes', ScopeEvents, (on) => ({
@@ -129,7 +131,27 @@ export const readAuthzDenials = defineProjection('authz_denials', AuthzDenialEve
   })),
 }))
 
-export const PROJECTIONS = [readOrgs, readScopes, readOrgMembers, readOrgInvitations, readApps, readAppPolicies, readAuthzDenials] as const
+/** An agent's standing, one row per (organization, agent). */
+export const readAgentStanding = defineProjection('agent_standing', AgentStandingEvents, (on) => ({
+  AgentSeen: on.AgentSeen.upsert((e) => ({
+    org_id: e.org_id,
+    agent_id: e.agent_id,
+    actor: e.actor,
+    owner_id: e.owner_id,
+    state: e.state,
+    created_at: e.at,
+  })),
+  AgentApproved: on.AgentApproved.upsert((e) => ({ state: e.state, decided_at: e.at })),
+  AgentSuspended: on.AgentSuspended.upsert((e) => ({ state: e.state, decided_at: e.at })),
+}))
+
+/** The members whose agents are allowed (policy `member`). */
+export const readMemberAgents = defineProjection('member_agents', MemberAgentsEvents, (on) => ({
+  MemberAgentsAllowed: on.MemberAgentsAllowed.upsert((e) => ({ org_id: e.org_id, user_id: e.user_id, created_at: e.at })),
+  MemberAgentsDisallowed: on.MemberAgentsDisallowed.delete(),
+}))
+
+export const PROJECTIONS = [readOrgs, readScopes, readOrgMembers, readOrgInvitations, readApps, readAppPolicies, readAuthzDenials, readAgentStanding, readMemberAgents] as const
 
 /** Permissive policies for the service's own `admin` identity (see ADR 0001). */
 export const POLICIES: PolicyDef[] = [
@@ -140,4 +162,6 @@ export const POLICIES: PolicyDef[] = [
   { name: 'apps', role: 'admin' },
   { name: 'app_policies', role: 'admin' },
   { name: 'authz_denials', role: 'admin' },
+  { name: 'agent_standing', role: 'admin' },
+  { name: 'member_agents', role: 'admin' },
 ]

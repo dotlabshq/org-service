@@ -2,11 +2,11 @@ import { Hono, type Context } from 'hono'
 import { getCookie } from 'hono/cookie'
 import { brand, pagePrefs, PAGE_HEADERS, returnOrigins, safeReturnTo } from '@baseworks/core/pages'
 import { isSession, principalOf } from '@baseworks/auth/principal'
-import type { Invitation, Membership, Organization, Role } from '@baseworks/org'
-import { ROLES } from '@baseworks/org/events'
+import type { AgentPolicy, AgentStanding, Invitation, Membership, Organization, Role } from '@baseworks/org'
+import { AGENT_POLICIES, ROLES } from '@baseworks/org/events'
 import { publicUrls } from '../lib/urls.js'
 import {
-  acceptPage, choosePage, invitationProblemPage, invitationsPage, leaveTo, membersPage, newPage,
+  acceptPage, agentsPage, choosePage, invitationProblemPage, invitationsPage, leaveTo, membersPage, newPage,
   problemPage, settingsPage, type PageContext,
 } from '../pages/org.js'
 import { strings } from '../pages/strings.js'
@@ -292,6 +292,46 @@ export function pagesRouter(api: Hono, opts: { mount: string }) {
     const r = await call(c, 'DELETE', `/orgs/${encodeURIComponent(org.id)}/invitations/${encodeURIComponent(c.req.param('id'))}`)
     return after(c, `${slugOf(org)}/invitations`, r.status === 200 ? { ok: 'revoked' } : { err: problem(r) })
   })
+
+  // ── agents ────────────────────────────────────────────────────────────────
+  app.get('/:ref/agents', async (c) => {
+    const org = await orgOr(c)
+    if (org instanceof Response) return org
+    if (!manages(org)) return respond(c, problemPage(page(c), 'forbidden'), 403)
+    const id = encodeURIComponent(org.id)
+    const agents = await call<{ agent_policy: AgentPolicy; agents: AgentStanding[]; allowed_members: string[] }>(c, 'GET', `/orgs/${id}/agents`)
+    const members = await call<{ members: Membership[] }>(c, 'GET', `/orgs/${id}/members`)
+    return respond(c, agentsPage(page(c), org, {
+      agent_policy: agents.data.agent_policy ?? 'open', agents: agents.data.agents ?? [], allowed_members: agents.data.allowed_members ?? [],
+    }, members.data.members ?? []))
+  })
+
+  app.post('/:ref/agents/policy', async (c) => {
+    const org = await orgOr(c)
+    if (org instanceof Response) return org
+    const agent_policy = await field(c, 'agent_policy')
+    if (!(AGENT_POLICIES as readonly string[]).includes(agent_policy)) return after(c, `${slugOf(org)}/agents`, { err: 'policy' })
+    const r = await call(c, 'PUT', `/orgs/${encodeURIComponent(org.id)}/agent-policy`, { agent_policy })
+    return after(c, `${slugOf(org)}/agents`, r.status === 200 ? { ok: 'policy' } : { err: problem(r) })
+  })
+
+  for (const decision of ['approve', 'suspend'] as const) {
+    app.post(`/:ref/agents/:agentId/${decision}`, async (c) => {
+      const org = await orgOr(c)
+      if (org instanceof Response) return org
+      const r = await call(c, 'POST', `/orgs/${encodeURIComponent(org.id)}/agents/${encodeURIComponent(c.req.param('agentId'))}/${decision}`, {})
+      return after(c, `${slugOf(org)}/agents`, r.status === 200 ? { ok: decision === 'approve' ? 'approved' : 'suspended' } : { err: problem(r) })
+    })
+  }
+
+  for (const allow of [true, false]) {
+    app.post(`/:ref/agents/members/:userId/${allow ? 'allow' : 'disallow'}`, async (c) => {
+      const org = await orgOr(c)
+      if (org instanceof Response) return org
+      const r = await call(c, allow ? 'POST' : 'DELETE', `/orgs/${encodeURIComponent(org.id)}/members/${encodeURIComponent(c.req.param('userId'))}/agents`, allow ? {} : undefined)
+      return after(c, `${slugOf(org)}/agents`, r.status === 200 ? { ok: allow ? 'allowed' : 'stopped' } : { err: problem(r) })
+    })
+  }
 
   // ── settings ──────────────────────────────────────────────────────────────
   app.get('/:ref/settings', async (c) => {

@@ -21,6 +21,22 @@ export const ROLES = ['owner', 'admin', 'member', 'viewer'] as const
 export const Role = z.enum(ROLES)
 export type Role = z.infer<typeof Role>
 
+/**
+ * What an organization asks of an agent before it works there (0.17).
+ *
+ *   open    a member's agents work with the member's authority; nothing to do (the default)
+ *   member  an owner or admin allows "this member's agents" once
+ *   agent   each agent is `pending` until an owner or admin approves it
+ */
+export const AGENT_POLICIES = ['open', 'member', 'agent'] as const
+export const AgentPolicy = z.enum(AGENT_POLICIES)
+export type AgentPolicy = z.infer<typeof AgentPolicy>
+
+/** An agent's standing in one organization. `seen` and `pending` are what the policy made of it when it was first asked about. */
+export const AGENT_STATES = ['seen', 'pending', 'approved', 'suspended'] as const
+export const AgentState = z.enum(AGENT_STATES)
+export type AgentState = z.infer<typeof AgentState>
+
 export const SCOPE_KINDS = ['workspace', 'project', 'environment'] as const
 export const ScopeKind = z.enum(SCOPE_KINDS)
 export type ScopeKind = z.infer<typeof ScopeKind>
@@ -43,6 +59,11 @@ export const OrgEvents = defineAggregate('org', {
   }),
   OrgArchived: z.object({
     reason: z.string().optional(),
+  }),
+  // 0.17: what the organization asks of an agent. An org with no such event is `open`.
+  AgentPolicySet: z.object({
+    agent_policy: AgentPolicy,
+    at: z.number().int(),
   }),
 })
 
@@ -201,4 +222,39 @@ export const AuthzDenialEvents = defineAggregate('authz_denial', {
     request_id: z.string(),
     at: z.number().int(),
   }),
+})
+
+// ── agents' standing in an organization (org-service 0.17) ───────────────────
+
+/**
+ * One stream per (organization, agent), its id derived from the two, so the
+ * first sight can be written once and a second writer is refused by the
+ * version check. `agent_id` is the agent's iam id; for the connection behind
+ * an `act` claim, whose id the token does not carry, it is the actor string.
+ * Written the first time org-service is asked about the agent, never per call.
+ */
+export const AgentStandingEvents = defineAggregate('agent_standing', {
+  AgentSeen: z.object({
+    org_id: z.string().min(1),
+    agent_id: z.string().min(1),
+    /** `agent:software@basri`, as the token said it. */
+    actor: z.string().min(1),
+    /** The person the agent works for. */
+    owner_id: z.string(),
+    /** What the policy made of it then: `pending` when approval was needed. */
+    state: z.enum(['seen', 'pending']),
+    at: z.number().int(),
+  }),
+  AgentApproved: z.object({ state: z.literal('approved'), at: z.number().int() }),
+  AgentSuspended: z.object({ state: z.literal('suspended'), at: z.number().int() }),
+})
+
+/** Under policy `member`: this member's agents are allowed. One stream per (organization, member). */
+export const MemberAgentsEvents = defineAggregate('member_agents', {
+  MemberAgentsAllowed: z.object({
+    org_id: z.string().min(1),
+    user_id: z.string().min(1),
+    at: z.number().int(),
+  }),
+  MemberAgentsDisallowed: z.object({ at: z.number().int() }),
 })

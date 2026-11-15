@@ -79,6 +79,8 @@ tags:
     description: Policy decisions — who may do what, where
   - name: denials
     description: Refused decisions, recorded
+  - name: agents
+    description: An agent's standing in an organisation, and resolving people by name or email (0.17)
 
 paths:
   /healthz:
@@ -389,6 +391,173 @@ paths:
         "403": { description: Not permitted }
         "409": { description: last_owner }
 
+  /orgs/{ref}/members/resolve:
+    parameters:
+      - { name: ref, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [agents]
+      summary: Which members these names or emails are
+      description: |
+        At most 50 refs. Only **this organisation's members** are ever
+        candidates: an exact email, or a name, without regard to case. Each ref
+        answers `member`, `ambiguous` (with `candidates`) or `none`, in the
+        order asked. A member of any role may ask, and so may an agent of a
+        member whose credential may read. It is a read: an API token with
+        `read` is enough, no session. A non-member gets `404`; a machine, a
+        service, or an agent that cannot read gets `403`; an agent that this
+        organisation has not let in or has suspended gets `403` with
+        `agent_pending_approval` or `agent_suspended`. `503 identity_unavailable`
+        when iam could not say who the members are (never an answer of `none`
+        for everybody).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ResolveBody" }
+      responses:
+        "200":
+          description: One answer per ref, in order
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results: { type: array, items: { $ref: "#/components/schemas/MemberRef" } }
+        "400": { description: More than 50 refs, or a ref that is not text }
+        "403": { description: Not a credential that may ask }
+        "404": { description: Not a member of this organisation }
+        "503": { description: iam did not answer }
+
+  /members/resolve:
+    post:
+      tags: [agents]
+      summary: The same, naming the organisation as a product does
+      description: |
+        The organisation is `org_id` in the body, else `X-Org-Id`, else the one
+        the credential is bound to (`400 org_required` with none). Everything
+        else is as for `POST /orgs/{ref}/members/resolve`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ResolveBody" }
+      responses:
+        "200": { description: As for the organisation-scoped route }
+        "400": { description: No organisation named, too many refs }
+        "403": { description: Not a credential that may ask }
+        "404": { description: Not a member of that organisation }
+
+  /orgs/{ref}/agents:
+    parameters:
+      - { name: ref, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [agents]
+      summary: What the organisation asks of an agent, and the agents it has seen
+      description: |
+        Owner or admin. An agent appears here the first time this organisation
+        is asked about it (the first PDP question about it, by its own
+        token); one event per agent per organisation, never one per call. The
+        agent itself is iam's; this is only its standing here. `state` is what
+        it is now: `approved` and `suspended` are decisions, `seen` and
+        `pending` follow the current policy. `last_seen_at` is the latest this
+        process saw, since no event is written per call.
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [agent_policy, agents, allowed_members]
+                properties:
+                  agent_policy: { $ref: "#/components/schemas/AgentPolicy" }
+                  agents: { type: array, items: { $ref: "#/components/schemas/AgentStanding" } }
+                  allowed_members: { type: array, items: { type: string }, description: "User ids whose agents are allowed (policy `member`)" }
+
+  /orgs/{ref}/agent-policy:
+    parameters:
+      - { name: ref, in: path, required: true, schema: { type: string } }
+    put:
+      tags: [agents]
+      summary: Choose what the organisation asks of an agent
+      description: |
+        `open` (the default, and what there was before 0.17): a member's agents
+        work with the member's role. `member`: an owner or admin allows a
+        member's agents once. `agent`: each agent waits for approval. Owner or
+        admin **who signed in**; a token or an agent gets `403 session_required`.
+        The same choice again writes nothing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [agent_policy]
+              properties:
+                agent_policy: { $ref: "#/components/schemas/AgentPolicy" }
+      responses:
+        "200":
+          description: The policy now in force
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  agent_policy: { $ref: "#/components/schemas/AgentPolicy" }
+        "400": { description: Not one of the three }
+        "403": { description: Not an owner or admin who signed in }
+
+  /orgs/{ref}/agents/{agentId}/approve:
+    parameters:
+      - { name: ref, in: path, required: true, schema: { type: string } }
+      - { name: agentId, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [agents]
+      summary: Let one agent work here (also takes back a suspension)
+      description: Owner or admin who signed in. The agent must have been seen here (`404` otherwise). The same decision again writes nothing.
+      responses:
+        "200": { description: ok }
+        "403": { description: Not an owner or admin who signed in }
+        "404": { description: This organisation has not seen that agent }
+
+  /orgs/{ref}/agents/{agentId}/suspend:
+    parameters:
+      - { name: ref, in: path, required: true, schema: { type: string } }
+      - { name: agentId, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [agents]
+      summary: Stop one agent working in this organisation
+      description: |
+        Under every policy. The agent keeps working in other organisations.
+        Its role here is `none` and the PDP says `agent_suspended`. With an
+        `act` claim (a role agent working through a connection), suspending
+        either one stops the call. Owner or admin who signed in.
+      responses:
+        "200": { description: ok }
+        "403": { description: Not an owner or admin who signed in }
+        "404": { description: This organisation has not seen that agent }
+
+  /orgs/{ref}/members/{userId}/agents:
+    parameters:
+      - { name: ref, in: path, required: true, schema: { type: string } }
+      - { name: userId, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [agents]
+      summary: Under policy `member`, allow every agent of this member
+      description: Owner or admin who signed in. The person must be a member (`404`). The same choice again writes nothing.
+      responses:
+        "200": { description: ok }
+        "403": { description: Not an owner or admin who signed in }
+        "404": { description: Not a member }
+    delete:
+      tags: [agents]
+      summary: Stop allowing this member's agents
+      responses:
+        "200": { description: ok }
+        "403": { description: Not an owner or admin who signed in }
+        "404": { description: Not a member }
+
   /orgs/{ref}/invitations:
     parameters:
       - { name: ref, in: path, required: true, schema: { type: string } }
@@ -659,12 +828,23 @@ paths:
         token that is not a service's the answer is about whoever the token says
         is acting: a person, an agent's person, or (for a machine) the key's
         `role` in its organization. A credential bound to another organization
-        gets `none`.
+        gets `none`. An agent of a member that the organization does not let work
+        (waiting for approval, or suspended) gets `none` with `reason:
+        agent_pending_approval` or `agent_suspended`.
       parameters:
         - { name: scope, in: query, required: true, schema: { type: string } }
         - { name: user, in: query, schema: { type: string } }
       responses:
-        "200": { description: ok }
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  role: { type: string }
+                  via: { type: object }
+                  reason: { $ref: "#/components/schemas/AgentRefusal" }
         "400": { description: scope required }
 
   /authz/check:
@@ -685,7 +865,10 @@ paths:
         organization. Naming another user or describing a credential answers
         `403`, except for the caller's own person and a bare session credential.
         A refusal is recorded (once a minute for the same asker, action, scope
-        and reason).
+        and reason). An agent of a member that the organisation has not let in
+        or has suspended is refused first, whatever it asked: `agent_pending_approval`
+        or `agent_suspended`, role `none`. The first such question about an
+        agent writes its standing (see `/orgs/{ref}/agents`).
         A service may send `user_id` (the person it serves) with `credential`
         (what they presented), or `credential.kind: org_key` with the key's
         `role`; with neither it asks about itself.
@@ -716,7 +899,7 @@ paths:
                   min_role: { $ref: "#/components/schemas/Role" }
                   reason:
                     type: string
-                    enum: [no_policy, insufficient_role, insufficient_scope, person_only, session_only, service_not_allowed, kind_not_allowed]
+                    enum: [no_policy, insufficient_role, insufficient_scope, person_only, session_only, service_not_allowed, kind_not_allowed, agent_pending_approval, agent_suspended]
         "400": { description: "An `org_key` without a role, or a credential with no `user_id`" }
         "403": { description: A person asked about somebody else, or described a credential }
 
@@ -729,7 +912,10 @@ paths:
         service asks once per principal and organization, keeps the answer for
         a few seconds, and tests names against it (`can()` in
         `@baseworks/core/permissions`). Who may ask about whom is as for
-        `/authz/check`. A non-member gets an empty list, not an error.
+        `/authz/check`. A non-member gets an empty list, not an error, and so
+        does an agent of a member that this organisation does not let work, with
+        `reason: agent_pending_approval` or `agent_suspended` so a product can
+        tell the person what to do.
       requestBody:
         required: true
         content:
@@ -755,6 +941,7 @@ paths:
                   scope_id: { type: string, description: The organization's id }
                   role: { type: string }
                   permissions: { type: array, items: { type: string } }
+                  reason: { $ref: "#/components/schemas/AgentRefusal" }
         "400": { description: "An `org_key` without a role, or a credential with no `user_id`" }
         "403": { description: A person asked about somebody else, or described a credential }
 
@@ -855,6 +1042,53 @@ components:
         kind: { type: string, enum: [session, token, org_key] }
         scopes: { type: array, items: { type: string, enum: [read, write] }, description: "Absent: no limit beyond the role" }
         role: { allOf: [{ $ref: "#/components/schemas/Role" }], description: "For `org_key`: the role the key acts with" }
+    AgentPolicy:
+      type: string
+      enum: [open, member, agent]
+      description: |
+        What the organisation asks of an agent before it works there. `open`
+        (default): a member's agents work with the member's role. `member`: an
+        owner or admin allows a member's agents once. `agent`: each agent is
+        `pending` until an owner or admin approves it.
+    AgentRefusal:
+      type: string
+      enum: [agent_pending_approval, agent_suspended]
+      description: Why an agent of a member has role `none` here.
+    AgentStanding:
+      type: object
+      required: [agent_id, actor, owner_id, state, first_seen_at, last_seen_at, member_allowed]
+      properties:
+        agent_id: { type: string, description: "The agent's iam id; for a connection behind `act` that carries no id, `actor:<actor>`" }
+        actor: { type: string, description: "`agent:software@basri`" }
+        owner_id: { type: string, description: The person it works for }
+        owner_email: { type: string }
+        owner_name: { type: string }
+        state: { type: string, enum: [seen, pending, approved, suspended] }
+        first_seen_at: { type: integer }
+        last_seen_at: { type: integer, description: "The latest this process saw; the first sight after a restart" }
+        member_allowed: { type: boolean, description: "Its person's agents are allowed (policy `member`)" }
+    ResolveBody:
+      type: object
+      required: [refs]
+      properties:
+        refs: { type: array, maxItems: 50, items: { type: string, maxLength: 320 } }
+        org_id: { type: string, description: "Only on `POST /members/resolve`" }
+    MemberRef:
+      type: object
+      required: [ref, result]
+      properties:
+        ref: { type: string, description: As asked }
+        result: { type: string, enum: [member, ambiguous, none] }
+        member: { $ref: "#/components/schemas/ResolvedMember" }
+        candidates: { type: array, items: { $ref: "#/components/schemas/ResolvedMember" } }
+    ResolvedMember:
+      type: object
+      required: [user_id, role]
+      properties:
+        user_id: { type: string }
+        role: { $ref: "#/components/schemas/Role" }
+        email: { type: string }
+        name: { type: string }
     Role:
       type: string
       enum: [owner, admin, member, viewer]

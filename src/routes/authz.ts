@@ -4,7 +4,8 @@ import { z } from 'zod'
 import { auditOf, requireAuth } from '../lib/auth.js'
 import { Role } from '@baseworks/org/events'
 import { personOf, type Principal as AuthPrincipal } from '@baseworks/auth/principal'
-import { StoreError, type Actor, type Principal, type Store } from '../store.js'
+import { actOf } from '../lib/act.js'
+import { StoreError, agentOf, type Actor, type Principal, type Store } from '../store.js'
 
 function fail(err: unknown): never {
   if (err instanceof StoreError) throw err
@@ -59,6 +60,7 @@ export function authzRouter(store: Store) {
       kind: p.kind, actor: p.actor, actor_id: p.id, via: p.via,
       ...(p.on_behalf_of ? { on_behalf_of: p.on_behalf_of } : {}),
       ...(p.credential_id ? { credential_id: p.credential_id } : {}),
+      ...(actOf(p) ? { act: actOf(p)! } : {}),
     }
   }
 
@@ -130,6 +132,12 @@ export function authzRouter(store: Store) {
     if (!person) return c.json({ role: 'none' })
     const eff = await store.effectiveRole(person, scopeId).catch(fail)
     if (bound !== undefined && eff.role !== 'none' && eff.via?.scope_id !== bound) return c.json({ role: 'none' })
+    // An agent of a member has that role only where the organization lets it work.
+    const agent = eff.role !== 'none' && eff.via ? agentOf(fromToken(p)) : undefined
+    if (agent) {
+      const refusal = await store.agentRefusal(eff.via!.scope_id, agent, { record: true, audit: auditOf(c, { org_id: eff.via!.scope_id }) }).catch(fail)
+      if (refusal) return c.json({ role: 'none', reason: refusal })
+    }
     return c.json(eff)
   })
 
@@ -149,7 +157,7 @@ export function authzRouter(store: Store) {
       const input = c.req.valid('json')
       const who = principal(c.get('auth'), input)
       if ('refused' in who) return c.json({ error: who.status === 403 ? 'forbidden' : 'bad_request', message: who.refused }, who.status)
-      const { result, org_id } = await store.decide({ app: input.app, action: input.action, scope_id: input.scope_id, principal: who }).catch(fail)
+      const { result, org_id } = await store.decide({ app: input.app, action: input.action, scope_id: input.scope_id, principal: who, audit: (org_id) => auditOf(c, { org_id }) }).catch(fail)
       if (!result.allowed) {
         // Written down without making the caller wait for it, and never at its expense.
         void store.recordDenial({
@@ -176,7 +184,7 @@ export function authzRouter(store: Store) {
       const input = c.req.valid('json')
       const who = principal(c.get('auth'), input)
       if ('refused' in who) return c.json({ error: who.status === 403 ? 'forbidden' : 'bad_request', message: who.refused }, who.status)
-      const res = await store.permissions({ app: input.app, scope_id: input.scope_id, principal: who }).catch(fail)
+      const res = await store.permissions({ app: input.app, scope_id: input.scope_id, principal: who, audit: (org_id) => auditOf(c, { org_id }) }).catch(fail)
       return c.json(res)
     },
   )

@@ -67,8 +67,12 @@ export async function profilesFor(
       body: JSON.stringify({ ids: missing }),
       signal: AbortSignal.timeout(3000),
     })
-    if (!res.ok) return out
-    const body = (await res.json()) as { users?: { id: string; email?: string; name?: string | null }[] }
+    if (!res.ok) {
+      // Said, not swallowed: a list whose names and emails are all missing is
+      // this, and nothing else in the log would explain it.
+      console.error(`[org] iam answered ${res.status} to /users/resolve; the members are listed without names`)
+      return out
+    }    const body = (await res.json()) as { users?: { id: string; email?: string; name?: string | null }[] }
     const found = new Map((body.users ?? []).map((u) => [u.id, u]))
     for (const id of missing) {
       const u = found.get(id)
@@ -81,7 +85,8 @@ export async function profilesFor(
       cache.set(id, { profile, at: now })
       if (profile) out.set(id, profile)
     }
-  } catch {
+  } catch (err) {
+    console.error(`[org] iam did not answer /users/resolve (${(err as Error).name}); the members are listed without names`)
     // Unreachable iam is a failure to answer, not an answer — and not cached,
     // or a brief outage would blank every name for a minute after it ended.
   }

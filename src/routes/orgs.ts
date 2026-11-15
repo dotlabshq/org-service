@@ -1,13 +1,16 @@
 import { Hono } from 'hono'
+import type { Context } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
 import { isSession } from '@baseworks/auth/principal'
 import { auditOf, requireAuth } from '../lib/auth.js'
 import { actingPerson, boundOrgId, forwardable } from '../lib/acting.js'
 import { StoreError, type Store } from '../store.js'
-import { Role } from '@baseworks/org/events'
+import { AgentPolicy, Role } from '@baseworks/org/events'
+import type { MemberRef, ResolvedMember } from '@baseworks/org'
 import { callerEmail, EmailUnavailable, StoreNotFound } from '../lib/caller-email.js'
 import { profilesFor } from '../lib/identity.js'
+import { actOf } from '../lib/act.js'
 
 const slug = z.string().min(1).regex(/^[a-z0-9-]+$/)
 
@@ -20,7 +23,7 @@ export function orgsRouter(store: Store) {
   const app = new Hono()
   app.use('*', requireAuth)
   // Who acts here: the person behind the token, a signed-in one for every write.
-  for (const path of ['/orgs', '/orgs/*', '/invitations', '/invitations/*']) app.use(path, actingPerson(store))
+  for (const path of ['/orgs', '/orgs/*', '/invitations', '/invitations/*', '/members/resolve']) app.use(path, actingPerson(store))
 
   /**
    * Services allowed to write memberships, by token subject:
@@ -165,6 +168,125 @@ export function orgsRouter(store: Store) {
       members: members.map((m) => ({ ...m, ...(profiles.get(m.user_id) ?? {}) })),
     })
   })
+
+  // ── resolving people by name or email ────────────────────────────────────────
+
+  const norm = (v: string) => v.trim().normalize('NFC').toLowerCase()
+
+  /**
+   * Which members of this organization the given names or emails are. Only
+   * this organization's members are ever candidates: the answer says nothing
+   * about people elsewhere in the realm, which is what makes it safe to give
+   * to every member and to their agents. An exact email (without regard to
+   * case) or a name (without regard to case); several members with one name
+   * are `ambiguous`, with who they are.
+   */
+  async function resolveIn(c: Context, orgId: string, refs: string[]): Promise<MemberRef[]> {
+    const members = await store.listMembers(orgId)
+    const profiles = await profilesFor(members.map((m) => m.user_id), forwardable(c))
+    // iam did not say who anyone is: "none" for everybody would be a wrong answer, not an empty one.
+    if (members.length > 0 && profiles.size === 0) throw new StoreError(503, 'identity_unavailable', 'the names of this organization\'s members are not available right now')
+    const people: Array<ResolvedMember & { keys: string[] }> = members.map((m) => {
+      const p = profiles.get(m.user_id)
+      return {
+        user_id: m.user_id, role: m.role,
+        ...(p?.email ? { email: p.email } : {}), ...(p?.name ? { name: p.name } : {}),
+        keys: [p?.email, p?.name].filter((v): v is string => !!v).map(norm),
+      }
+    })
+    const shown = ({ keys: _keys, ...rest }: ResolvedMember & { keys: string[] }): ResolvedMember => rest
+    return refs.map((ref) => {
+      const key = norm(ref)
+      const hits = key ? people.filter((x) => x.keys.includes(key)) : []
+      if (hits.length === 0) return { ref, result: 'none' as const }
+      if (hits.length === 1) return { ref, result: 'member' as const, member: shown(hits[0]!) }
+      return { ref, result: 'ambiguous' as const, candidates: hits.map(shown) }
+    })
+  }
+
+  const ResolveBody = z.object({ refs: z.array(z.string().max(320)).max(50), org_id: z.string().min(1).optional() })
+
+  /** A member, or a member's agent that may read, asks (a service is neither). */
+  function memberAsking(c: Context): string {
+    const auth = c.get('auth')
+    if (auth.token_type === 'service') throw new StoreError(403, 'forbidden', 'a service does not resolve members; the person or agent it serves does')
+    return auth.user_id
+  }
+
+  app.post('/orgs/:ref/members/resolve', zValidator('json', ResolveBody), async (c) => {
+    const userId = memberAsking(c)
+    const row = await store.orgRowByRef(c.req.param('ref'))
+    if (!row || !(await store.roleOf(row.id, userId))) throw new StoreError(404, 'not_found')
+    return c.json({ results: await resolveIn(c, row.id, c.req.valid('json').refs) })
+  })
+
+  /**
+   * The same, for a caller that names its organization the way products do: in
+   * the body, in `X-Org-Id`, or by the organization its credential is bound to.
+   */
+  app.post('/members/resolve', zValidator('json', ResolveBody), async (c) => {
+    const userId = memberAsking(c)
+    const input = c.req.valid('json')
+    const bound = c.get('auth').principal.org_id
+    const ref = input.org_id ?? c.req.header('X-Org-Id') ?? bound
+    if (!ref) throw new StoreError(400, 'org_required', 'name the organization: org_id in the body, or X-Org-Id')
+    const row = await store.orgRowByRef(ref)
+    const boundRow = bound ? await store.orgRowByRef(bound) : undefined
+    if (!row || (boundRow && boundRow.id !== row.id) || !(await store.roleOf(row.id, userId))) throw new StoreError(404, 'not_found')
+    // The path version is gated at the door by `actingPerson`; this one names its organization itself.
+    const p = c.get('auth').principal
+    if (p.kind === 'agent') {
+      const act = actOf(p)
+      const refusal = await store.agentRefusal(row.id, { agent_id: p.id, actor: p.actor, owner_id: userId, ...(act ? { act } : {}) }, { record: false })
+      if (refusal) throw new StoreError(403, refusal)
+    }
+    return c.json({ results: await resolveIn(c, row.id, input.refs) })
+  })
+
+  // ── agents' standing ─────────────────────────────────────────────────────────
+  //
+  // What this organization asks of an agent before it works here, and which
+  // agents it has seen. Reading is for an owner or an admin; deciding is for an
+  // owner or an admin who signed in (`actingPerson` refuses a token or an agent
+  // on every write). The agent itself is iam's: this is only its standing here.
+
+  app.get('/orgs/:ref/agents', async (c) => {
+    const auth = c.get('auth')
+    const { org_id: orgId } = await requireOrg(c.req.param('ref'), auth.user_id, ['owner', 'admin'])
+    const list = await store.listAgents(orgId).catch(fail)
+    const profiles = await profilesFor(list.agents.map((a) => a.owner_id), forwardable(c))
+    return c.json({
+      ...list,
+      agents: list.agents.map((a) => {
+        const p = profiles.get(a.owner_id)
+        return { ...a, ...(p?.email ? { owner_email: p.email } : {}), ...(p?.name ? { owner_name: p.name } : {}) }
+      }),
+    })
+  })
+
+  app.put('/orgs/:ref/agent-policy', zValidator('json', z.object({ agent_policy: AgentPolicy })), async (c) => {
+    const auth = c.get('auth')
+    const { org_id: orgId } = await requireOrg(c.req.param('ref'), auth.user_id, ['owner', 'admin'])
+    return c.json({ agent_policy: await store.setAgentPolicy(orgId, c.req.valid('json').agent_policy, auditOf(c, { org_id: orgId })).catch(fail) })
+  })
+
+  for (const decision of ['approve', 'suspend'] as const) {
+    app.post(`/orgs/:ref/agents/:agentId/${decision}`, async (c) => {
+      const auth = c.get('auth')
+      const { org_id: orgId } = await requireOrg(c.req.param('ref'), auth.user_id, ['owner', 'admin'])
+      await store.decideAgent(orgId, decodeURIComponent(c.req.param('agentId')), decision === 'approve' ? 'approved' : 'suspended', auditOf(c, { org_id: orgId })).catch(fail)
+      return c.json({ ok: true })
+    })
+  }
+
+  for (const allow of [true, false]) {
+    app.on(allow ? 'POST' : 'DELETE', '/orgs/:ref/members/:userId/agents', async (c) => {
+      const auth = c.get('auth')
+      const { org_id: orgId } = await requireOrg(c.req.param('ref'), auth.user_id, ['owner', 'admin'])
+      await store.setMemberAgents(orgId, decodeURIComponent(c.req.param('userId')), allow, auditOf(c, { org_id: orgId })).catch(fail)
+      return c.json({ ok: true })
+    })
+  }
 
   /**
    * Resolve the org for a membership write.

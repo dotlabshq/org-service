@@ -1,6 +1,10 @@
 import type { Context, MiddlewareHandler, Next } from 'hono'
 import { isSession, mayRead, personOf } from '@baseworks/auth/principal'
 import { StoreError, type Store } from '../store.js'
+import { actOf } from './act.js'
+
+/** A POST that only reads: asking who some names are changes nothing, so it needs `read`, not a session. */
+const READS_BY_POST = /\/members\/resolve$/
 
 /**
  * Who a request to org-service's own routes acts as (workspace ADR 0004).
@@ -33,19 +37,26 @@ export function actingPerson(store: Store): MiddlewareHandler {
 
     const person = personOf(p)
     if (!person) throw new StoreError(403, 'forbidden', 'this credential acts for nobody who could do this')
-    if (c.req.method === 'GET' || c.req.method === 'HEAD') {
+    const reads = c.req.method === 'GET' || c.req.method === 'HEAD' || (c.req.method === 'POST' && READS_BY_POST.test(c.req.path))
+    if (reads) {
       if (!mayRead(p)) throw new StoreError(403, 'forbidden', 'this credential may not read')
     } else if (!isSession(p)) {
       throw new StoreError(403, 'session_required', 'this needs a signed-in person; an API token or an agent cannot do it')
     }
 
-    if (p.org_id) {
-      const ref = /\/orgs\/([^/]+)/.exec(c.req.path)?.[1]
-      if (ref) {
-        const row = await store.orgRowByRef(decodeURIComponent(ref))
-        const bound = await store.orgRowByRef(p.org_id)
-        if (row && bound?.id !== row.id) throw new StoreError(404, 'not_found')
-      }
+    const ref = /\/orgs\/([^/]+)/.exec(c.req.path)?.[1]
+    const row = ref ? await store.orgRowByRef(decodeURIComponent(ref)) : null
+    if (p.org_id && ref) {
+      const bound = await store.orgRowByRef(p.org_id)
+      if (row && bound?.id !== row.id) throw new StoreError(404, 'not_found')
+    }
+    // A member's agent that this organization has not let in, or has suspended,
+    // is refused at the door of every route of it: what it may read here is not a
+    // way round the decision the PDP makes about it. Nothing is written for it.
+    if (p.kind === 'agent' && row && (await store.roleOf(row.id, person))) {
+      const act = actOf(p)
+      const refusal = await store.agentRefusal(row.id, { agent_id: p.id, actor: p.actor, owner_id: person, ...(act ? { act } : {}) }, { record: false })
+      if (refusal) throw new StoreError(403, refusal, refusal === 'agent_suspended' ? 'this agent is suspended in this organization' : 'this agent waits for approval in this organization')
     }
 
     c.set('auth', { ...auth, user_id: person })

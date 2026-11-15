@@ -17,9 +17,20 @@ import type {
   CheckResult,
   AuthzDenial,
   DenyKind,
+  AgentPolicy,
+  AgentStanding,
+  MemberRef,
 } from './types.js'
 
 export type {
+  AgentPolicy,
+  AgentRefusal,
+  AgentState,
+  AgentStanding,
+  AgentStandingRow,
+  MemberAgentsRow,
+  MemberRef,
+  ResolvedMember,
   AuthzDenial,
   AuthzDenialRow,
   DenyKind,
@@ -217,6 +228,41 @@ export class OrgClient {
 
   async removeMember(ref: string, userId: string): Promise<void> {
     await this.api('DELETE', `/orgs/${ref}/members/${userId}`)
+  }
+
+  /**
+   * Who these names or emails are, among this organization's members only (at
+   * most 50): an exact email or a name without regard to case. Each ref comes
+   * back as `member`, `ambiguous` (with its candidates) or `none`, in the
+   * order asked. A member, or an agent of one that may read, may ask.
+   */
+  async resolveMembers(ref: string, refs: string[]): Promise<MemberRef[]> {
+    const { results } = await this.api<{ results: MemberRef[] }>('POST', `/orgs/${encodeURIComponent(ref)}/members/resolve`, { refs })
+    return results
+  }
+
+  // ── agents' standing (0.17) ────────────────────────────────────────────────
+
+  /** What the organization asks of an agent, the agents it has seen and the members whose agents are allowed. Owner or admin. */
+  async listAgents(ref: string): Promise<{ agent_policy: AgentPolicy; agents: AgentStanding[]; allowed_members: string[] }> {
+    return this.api('GET', `/orgs/${encodeURIComponent(ref)}/agents`)
+  }
+  /** Choose what the organization asks of an agent. Owner or admin, signed in. */
+  async setAgentPolicy(ref: string, agent_policy: AgentPolicy): Promise<AgentPolicy> {
+    const r = await this.api<{ agent_policy: AgentPolicy }>('PUT', `/orgs/${encodeURIComponent(ref)}/agent-policy`, { agent_policy })
+    return r.agent_policy
+  }
+  /** Let one agent work here (also takes back a suspension). Owner or admin, signed in. */
+  async approveAgent(ref: string, agentId: string): Promise<void> {
+    await this.api('POST', `/orgs/${encodeURIComponent(ref)}/agents/${encodeURIComponent(agentId)}/approve`, {})
+  }
+  /** Stop one agent working in this organization; it keeps working elsewhere. Owner or admin, signed in. */
+  async suspendAgent(ref: string, agentId: string): Promise<void> {
+    await this.api('POST', `/orgs/${encodeURIComponent(ref)}/agents/${encodeURIComponent(agentId)}/suspend`, {})
+  }
+  /** Under policy `member`: allow, or stop allowing, every agent of one member. Owner or admin, signed in. */
+  async allowMemberAgents(ref: string, userId: string, allow = true): Promise<void> {
+    await this.api(allow ? 'POST' : 'DELETE', `/orgs/${encodeURIComponent(ref)}/members/${encodeURIComponent(userId)}/agents`, allow ? {} : undefined)
   }
 
   // ── invitations ─────────────────────────────────────────────────────────────

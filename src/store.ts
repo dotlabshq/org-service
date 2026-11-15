@@ -1,6 +1,7 @@
-import type { FoldBase } from '@baseworks/foldbase'
-import type { EmitAudit } from '@baseworks/auth/principal'
-import { OrgEvents, ScopeEvents, MembershipEvents, InvitationEvents, AppEvents, AppPolicyEvents, AuthzDenialEvents } from '@baseworks/org/events'
+import { createHash } from 'node:crypto'
+import { FoldBaseError, type FoldBase } from '@baseworks/foldbase'
+import { serviceAudit, type EmitAudit } from '@baseworks/auth/principal'
+import { OrgEvents, ScopeEvents, MembershipEvents, InvitationEvents, AppEvents, AppPolicyEvents, AuthzDenialEvents, AgentStandingEvents, MemberAgentsEvents } from '@baseworks/org/events'
 import type {
   Organization,
   Scope,
@@ -24,6 +25,11 @@ import type {
   AuthzDenialRow,
   AuthzDenial,
   DenyKind,
+  AgentPolicy,
+  AgentRefusal,
+  AgentStanding,
+  AgentStandingRow,
+  MemberAgentsRow,
 } from '@baseworks/org'
 import { generateShortId, generateSlug } from '@baseworks/core'
 
@@ -59,6 +65,31 @@ export interface Actor {
   on_behalf_of?: string
   via: string
   credential_id?: string
+  /** The connection the agent works through, when the token says so (see `lib/act.ts`). */
+  act?: { id?: string; actor: string }
+}
+
+/** An agent as an organization knows it: its id (or, for a connection behind `act`, its actor), what it is called, and whose it is. */
+export interface AgentRef {
+  agent_id: string
+  actor: string
+  owner_id: string
+  act?: { id?: string; actor: string }
+}
+
+/** The agent behind a decision, when it is one that works for a person. */
+export function agentOf(who: Principal): AgentRef | undefined {
+  if (who.kind !== 'person' || who.who?.kind !== 'agent' || !who.user_id) return undefined
+  return { agent_id: who.who.actor_id, actor: who.who.actor, owner_id: who.user_id, ...(who.who.act ? { act: who.who.act } : {}) }
+}
+
+/** A stream id that is the same for the same parts, shaped like the UUID foldbase wants. */
+function derivedId(...parts: string[]): string {
+  const h = createHash('sha256').update(parts.join('\u0000')).digest()
+  h[6] = (h[6]! & 0x0f) | 0x50
+  h[8] = (h[8]! & 0x3f) | 0x80
+  const x = h.subarray(0, 16).toString('hex')
+  return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20, 32)}`
 }
 
 /** The kind `deny_kinds` is about; a person who is not an agent is not listed in it. */
@@ -101,6 +132,9 @@ export function roleAtLeast(role: Role | 'none', min: Role): boolean {
  */
 export type Audit = EmitAudit
 
+/** The audit of the request a decision is made for, once the organization it resolved to is known (an agent's first sight is written with it). */
+export type AuditFor = (org_id: string) => Audit
+
 export class StoreError extends Error {
   constructor(
     readonly status: number,
@@ -118,7 +152,13 @@ export class StoreError extends Error {
 // A field added to a projection now reaches the body on its own instead of
 // waiting to be remembered here.
 
-const toOrg = (r: OrgRow): Organization => ({ ...r, metadata: parseMeta(r.metadata) })
+// `agent_policy` stays out of the organization's body: it is read and set on `/orgs/:ref/agents` and `/orgs/:ref/agent-policy`.
+const toOrg = (r: OrgRow): Organization => {
+  const { agent_policy: _policy, ...rest } = r
+  return { ...rest, metadata: parseMeta(r.metadata) }
+}
+
+const policyOfRow = (r: { agent_policy?: string | null } | undefined): AgentPolicy => (r?.agent_policy === 'member' || r?.agent_policy === 'agent' ? r.agent_policy : 'open')
 
 const toScope = (r: ScopeRow): Scope => ({ ...r, is_default: !!r.is_default })
 
@@ -152,6 +192,8 @@ export function createStore(fb: FoldBase) {
   const apps = fb.catalog(AppEvents)
   const policies = fb.catalog(AppPolicyEvents)
   const denials = fb.catalog(AuthzDenialEvents)
+  const standings = fb.catalog(AgentStandingEvents)
+  const allowances = fb.catalog(MemberAgentsEvents)
 
   async function version(streamId: string): Promise<number> {
     return (await fb.streamVersion(streamId)).version
@@ -814,8 +856,11 @@ export function createStore(fb: FoldBase) {
    * (`read` cannot `write`), then the role. A role only ever widens what the
    * credential's limits leave: nothing here lets a key do more than its scope.
    */
-  function verdict(policy: AppPolicy | undefined, who: Principal, role: Role | 'none'): CheckResult {
+  function verdict(policy: AppPolicy | undefined, who: Principal, role: Role | 'none', refusal?: AgentRefusal): CheckResult {
     const shown: Role | 'none' | 'service' = who.kind === 'service' ? 'service' : role
+    // An agent this organization does not let work: said first, whatever it asked,
+    // so a product can tell the person what to do and not answer a bare no.
+    if (refusal) return { allowed: false, role: 'none', ...(policy ? { min_role: policy.min_role } : {}), reason: refusal }
     if (!policy) return { allowed: false, role: shown, reason: 'no_policy' }
     const base = { role: shown, min_role: policy.min_role }
 
@@ -841,8 +886,138 @@ export function createStore(fb: FoldBase) {
     return { allowed: true, ...base }
   }
 
+  // ── agents' standing in an organization ────────────────────────────────────
+  //
+  // iam says an agent exists and whose it is; the organization says whether it
+  // may work *here*. The standing is written the first time the organization is
+  // asked about the agent (one event for the pair, never one per call), and an
+  // owner or admin approves or suspends it. What is decided at each call is the
+  // current policy applied to what is stored: `approved` and `suspended` are
+  // decisions; `seen` and `pending` only say what the policy made of the agent
+  // when it first appeared, so changing the policy changes every agent that has
+  // not been decided on.
+
+  const standingId = (orgId: string, agentId: string) => derivedId('agent_standing', orgId, agentId)
+  const allowanceId = (orgId: string, userId: string) => derivedId('member_agents', orgId, userId)
+  const lastSeen = new Map<string, number>()
+  const LAST_SEEN_MAX = 50_000
+
+  async function standingRow(orgId: string, agentId: string): Promise<AgentStandingRow | null> {
+    const res = await q.query<AgentStandingRow>('agent_standing', { where: { id: { eq: standingId(orgId, agentId) } }, limit: 1 })
+    return res.rows[0] ?? null
+  }
+
+  async function agentPolicyOf(orgId: string): Promise<AgentPolicy> {
+    return policyOfRow((await q.query<OrgRow>('orgs', { where: { id: { eq: orgId } }, limit: 1 })).rows[0])
+  }
+
+  async function memberAgentsAllowed(orgId: string, userId: string): Promise<boolean> {
+    const res = await q.query<MemberAgentsRow>('member_agents', { where: { id: { eq: allowanceId(orgId, userId) } }, limit: 1 })
+    return !!res.rows[0]
+  }
+
+  /** What the policy asks of an agent nobody has decided on: may it work? */
+  async function policyLetsIn(policy: AgentPolicy, orgId: string, ownerId: string): Promise<boolean> {
+    if (policy === 'open') return true
+    if (policy === 'member') return memberAgentsAllowed(orgId, ownerId)
+    return false
+  }
+
+  /** The first sight of an agent, written once; a second writer is refused by the version and reads what the first wrote. */
+  async function noteAgent(orgId: string, agent: { agent_id: string; actor: string; owner_id: string }, state: 'seen' | 'pending', audit: Audit): Promise<void> {
+    try {
+      await standings.emit(standingId(orgId, agent.agent_id), 0, 'AgentSeen', {
+        org_id: orgId, agent_id: agent.agent_id, actor: agent.actor, owner_id: agent.owner_id, state, at: Date.now(),
+      }, audit)
+    } catch (err) {
+      if (!(err instanceof FoldBaseError && err.status === 409)) throw err
+    }
+  }
+
+  /**
+   * Why this agent may not work in this organization, or `null` when it may.
+   * `record` writes the first sight (what a decision does); a plain read of the
+   * organization does not, and treats an agent never seen as the policy would.
+   *
+   *  · the agent itself: suspended is refused; otherwise approved works; the
+   *    rest depends on the policy (`open` lets in, `member` needs the owner's
+   *    agents allowed, `agent` needs approval);
+   *  · the connection behind `act`, which the token names but the policy does
+   *    not ask for: only a suspension stops it.
+   */
+  async function agentRefusal(orgId: string, agent: AgentRef, opts: { record: boolean; audit?: Audit }): Promise<AgentRefusal | null> {
+    const policy = await agentPolicyOf(orgId)
+    const now = Date.now()
+    if (lastSeen.size >= LAST_SEEN_MAX) lastSeen.clear()
+
+    async function stateOf(who: { agent_id: string; actor: string }, gated: boolean): Promise<'suspended' | 'allowed' | 'pending'> {
+      lastSeen.set(`${orgId}\u0000${who.agent_id}`, now)
+      let row = await standingRow(orgId, who.agent_id)
+      const lets = gated ? await policyLetsIn(policy, orgId, agent.owner_id) : true
+      if (!row && opts.record && opts.audit) {
+        await noteAgent(orgId, { ...who, owner_id: agent.owner_id }, lets ? 'seen' : 'pending', opts.audit)
+        row = await standingRow(orgId, who.agent_id)
+      }
+      if (row?.state === 'suspended') return 'suspended'
+      if (!gated || row?.state === 'approved' || lets) return 'allowed'
+      return 'pending'
+    }
+
+    const own = await stateOf(agent, true)
+    const through = agent.act ? await stateOf({ agent_id: agent.act.id ?? `actor:${agent.act.actor}`, actor: agent.act.actor }, false) : 'allowed'
+    if (own === 'suspended' || through === 'suspended') return 'agent_suspended'
+    return own === 'pending' ? 'agent_pending_approval' : null
+  }
+
+  /** What an organization has seen of its agents, as the Agents tab shows them. */
+  async function listAgents(orgId: string): Promise<{ agent_policy: AgentPolicy; agents: AgentStanding[]; allowed_members: string[] }> {
+    const policy = await agentPolicyOf(orgId)
+    const rows = (await q.query<AgentStandingRow>('agent_standing', { where: { org_id: { eq: orgId } }, sort: ['-created_at'], limit: 1000 })).rows
+    const allowed = (await q.query<MemberAgentsRow>('member_agents', { where: { org_id: { eq: orgId } }, limit: 1000 })).rows.map((r) => r.user_id)
+    const agents: AgentStanding[] = rows.map((r) => {
+      const member_allowed = allowed.includes(r.owner_id)
+      const state: AgentStanding['state'] = r.state === 'suspended' || r.state === 'approved' ? r.state
+        : policy === 'open' || (policy === 'member' && member_allowed) ? 'seen' : 'pending'
+      return {
+        agent_id: r.agent_id, actor: r.actor, owner_id: r.owner_id, state,
+        first_seen_at: r.created_at,
+        last_seen_at: Math.max(r.created_at, lastSeen.get(`${orgId}\u0000${r.agent_id}`) ?? 0),
+        member_allowed,
+      }
+    })
+    return { agent_policy: policy, agents, allowed_members: allowed }
+  }
+
+  /** Choose what the organization asks of an agent. The same choice again writes nothing. */
+  async function setAgentPolicy(orgId: string, policy: AgentPolicy, audit: Audit): Promise<AgentPolicy> {
+    const cur = (await q.query<OrgRow>('orgs', { where: { id: { eq: orgId } }, limit: 1 })).rows[0]
+    if (!cur) throw new StoreError(404, 'not_found')
+    if (policyOfRow(cur) === policy) return policy
+    await orgs.emit(orgId, await version(orgId), 'AgentPolicySet', { agent_policy: policy, at: Date.now() }, audit)
+    return policy
+  }
+
+  /** Approve (also takes back a suspension) or suspend one agent here. It must have been seen; the same decision again writes nothing. */
+  async function decideAgent(orgId: string, agentId: string, decision: 'approved' | 'suspended', audit: Audit): Promise<void> {
+    const row = await standingRow(orgId, agentId)
+    if (!row) throw new StoreError(404, 'not_found', 'this organization has not seen that agent')
+    if (row.state === decision) return
+    const id = standingId(orgId, agentId)
+    await standings.emit(id, await version(id), decision === 'approved' ? 'AgentApproved' : 'AgentSuspended', { state: decision, at: Date.now() } as never, audit)
+  }
+
+  /** Under policy `member`: allow, or stop allowing, every agent of a member. The same choice again writes nothing. */
+  async function setMemberAgents(orgId: string, userId: string, allow: boolean, audit: Audit): Promise<void> {
+    if (!(await roleOf(orgId, userId))) throw new StoreError(404, 'not_found')
+    const now = await memberAgentsAllowed(orgId, userId)
+    if (now === allow) return
+    const id = allowanceId(orgId, userId)
+    if (allow) await allowances.emit(id, await version(id), 'MemberAgentsAllowed', { org_id: orgId, user_id: userId, at: Date.now() }, audit)
+    else await allowances.emit(id, await version(id), 'MemberAgentsDisallowed', { at: Date.now() }, audit)
+  }
+
   /** The role a principal acts with at a scope, and the organization that scope is in. */
-  async function roleAt(who: Principal, scopeId: string): Promise<{ org_id: string; role: Role | 'none' }> {
+  async function roleAt(who: Principal, scopeId: string, audit?: AuditFor): Promise<{ org_id: string; role: Role | 'none'; refusal?: AgentRefusal }> {
     const orgId = await orgOfScope(scopeId)
     if (who.kind === 'service') return { org_id: orgId, role: 'none' }
     // A credential bound to an organization answers for that one only: asked
@@ -851,18 +1026,27 @@ export function createStore(fb: FoldBase) {
     // A key has no membership: it acts with the role its issuer gave it.
     if (who.kind === 'key') return { org_id: orgId, role: who.credential.role ?? 'none' }
     if (!who.user_id) return { org_id: orgId, role: 'none' }
-    return { org_id: orgId, role: (await effectiveRole(who.user_id, scopeId)).role }
+    const role = (await effectiveRole(who.user_id, scopeId)).role
+    // An agent has its person's role here only if this organization lets it
+    // work. Only a member's agent is noted: a stranger's agent asking costs a
+    // refusal and leaves nothing behind.
+    const agent = agentOf(who)
+    if (agent && role !== 'none') {
+      const refusal = await agentRefusal(orgId, agent, { record: true, audit: audit ? audit(orgId) : serviceAudit('org-service') })
+      if (refusal) return { org_id: orgId, role: 'none', refusal }
+    }
+    return { org_id: orgId, role }
   }
 
   /** The decision and the organization it was about. */
-  async function decide(input: { app: string; action: string; scope_id: string; principal: Principal }): Promise<{ result: CheckResult; org_id: string }> {
-    const { org_id, role } = await roleAt(input.principal, input.scope_id)
+  async function decide(input: { app: string; action: string; scope_id: string; principal: Principal; audit?: AuditFor }): Promise<{ result: CheckResult; org_id: string }> {
+    const { org_id, role, refusal } = await roleAt(input.principal, input.scope_id, input.audit)
     const row = await policyRow(input.app, input.action)
-    return { result: verdict(row ? toPolicy(row) : undefined, input.principal, role), org_id }
+    return { result: verdict(row ? toPolicy(row) : undefined, input.principal, role, refusal), org_id }
   }
 
   /** May this principal do this action here? Deny-by-default. */
-  async function check(input: { app: string; action: string; scope_id: string; principal: Principal }): Promise<CheckResult> {
+  async function check(input: { app: string; action: string; scope_id: string; principal: Principal; audit?: AuditFor }): Promise<CheckResult> {
     return (await decide(input)).result
   }
 
@@ -930,12 +1114,12 @@ export function createStore(fb: FoldBase) {
    * principal and organization, keeps it briefly, and tests it locally — the
    * deciding was done here.
    */
-  async function permissions(input: { app: string; scope_id: string; principal: Principal }): Promise<PermissionSet> {
-    const { org_id, role } = await roleAt(input.principal, input.scope_id)
-    const allowed = (await listPolicies(input.app))
+  async function permissions(input: { app: string; scope_id: string; principal: Principal; audit?: AuditFor }): Promise<PermissionSet> {
+    const { org_id, role, refusal } = await roleAt(input.principal, input.scope_id, input.audit)
+    const allowed = refusal ? [] : (await listPolicies(input.app))
       .filter((policy) => verdict(policy, input.principal, role).allowed)
       .map((policy) => policy.action)
-    return { app: input.app, scope_id: org_id, role: input.principal.kind === 'service' ? 'service' : role, permissions: allowed }
+    return { app: input.app, scope_id: org_id, role: input.principal.kind === 'service' ? 'service' : role, permissions: allowed, ...(refusal ? { reason: refusal } : {}) }
   }
 
   return {
@@ -948,7 +1132,7 @@ export function createStore(fb: FoldBase) {
     // scopes
     listScopes, scopeByRef, scopeInOrgByRef, createScope, updateScope, archiveScope, provisionDefaults,
     // PDP
-    effectiveRole, orgOfScope, check, decide, permissions, recordDenial, listDenials, registerManifest, setPolicy, listApps, listPolicies,
+    effectiveRole, orgOfScope, agentRefusal, listAgents, setAgentPolicy, decideAgent, setMemberAgents, check, decide, permissions, recordDenial, listDenials, registerManifest, setPolicy, listApps, listPolicies,
     // helpers
     toScope,
     _PARENT_KIND: PARENT_KIND,

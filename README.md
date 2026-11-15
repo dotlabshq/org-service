@@ -8,7 +8,7 @@ nothing else; **roles live here**, and a caller asks for them.
 
 **In the local realm:** port 3006, published by the gateway at `/v1/org`.
 
-**Where it stands (0.12.0, 2026-11-11).** org is on the workspace's
+**Where it stands (0.17.0, 2026-11-16; the layers as of 0.12.0).** org is on the workspace's
 four-layer layout ([ADR 0003](../../docs/adr/0003-service-surfaces.md)) except
 for the last, breaking step of the API move:
 
@@ -415,6 +415,107 @@ same asker, action, scope and reason. It does not slow or fail the answer.
 `GET /orgs/:ref/denials?limit&after` lists them for an organization's owner or
 admin who signed in, newest first, with a `next_cursor`.
 
+### Agents in an organization (0.17.0)
+
+iam says an agent exists and whose it is (`software@basri`); this service says
+what it may do **here**. Added in 0.17.0, additive: with the default policy
+nothing a caller sees changes except one line in the log per agent.
+
+**The policy** is a setting of the organization, `agent_policy`:
+
+| Value | A member's agent |
+|---|---|
+| `open` (default, never chosen = this) | works with its person's role. Nothing for anyone to do |
+| `member` | works once an owner or admin allowed *this member's agents* (once), or approved that agent |
+| `agent` | is `pending` until an owner or admin approves it |
+
+Under every policy an owner or admin can **suspend one agent in this
+organization**; it keeps working in others, and its person is not touched.
+
+**The standing** of an agent in an organization is `seen | pending | approved |
+suspended`. It is written **the first time this service is asked about the
+agent** in that organization, as one `AgentSeen` event on a stream whose id is
+derived from the pair, so it is one event per agent per organization, never one
+per call, and two requests racing write it once. It is written by a question
+about an agent **of a member** (a stranger's agent leaves nothing behind), and
+only by the PDP (`/authz/check`, `/authz/permissions`, `/authz/role`), never by
+a plain read. `approved` and `suspended` are decisions; `seen` and `pending`
+only say what the policy made of the agent then, so changing the policy
+changes every agent nobody decided on. An agent is `agent_id` = its iam id.
+
+**Enforcement** is where permissions already are. An agent of a member that
+the organization does not let work has role `none`; `/authz/check` refuses it
+with `reason: agent_pending_approval` or `agent_suspended` (before anything
+else, so a product can say what to do and not a bare 403), `/authz/permissions`
+answers `role: none, permissions: [], reason`, and `/authz/role` answers
+`{ role: "none", reason }`. The routes of this service itself (`/orgs/:ref/...`)
+refuse such an agent with `403` and the same code as `error`, writing nothing.
+
+**`act`.** A role agent working through a connection (`act` on the principal,
+RFC 8693) is let through only if **both** it and the connection's own agent are
+not suspended; the connection is held to nothing else (no approval of its own).
+`act` is not in `@baseworks/auth` 2.3.0 yet: `src/lib/act.ts` reads
+`principal.act` defensively and is the one file that changes when it is. The
+connection's id is `act.sub` when the principal carries it, else it is known by
+its actor string (`actor:agent:claude-code@basri`).
+
+**Deciding** is for an owner or an admin **who signed in** (`isSession`): a
+token, an agent, a machine or a service gets `403`, and every refusal writes
+nothing.
+
+| Route | |
+|---|---|
+| `GET /orgs/:ref/agents` | the policy, the agents seen (who, whose, first and last seen, state), the members whose agents are allowed. Owner or admin |
+| `PUT /orgs/:ref/agent-policy { agent_policy }` | choose; `AgentPolicySet` on the organization's stream. The same choice again writes nothing |
+| `POST /orgs/:ref/agents/:agentId/approve` | `AgentApproved`; also takes back a suspension. 404 for an agent never seen |
+| `POST /orgs/:ref/agents/:agentId/suspend` | `AgentSuspended` |
+| `POST` / `DELETE /orgs/:ref/members/:userId/agents` | `MemberAgentsAllowed` / `MemberAgentsDisallowed` (policy `member`); 404 for a non-member |
+
+Every event carries `metadata.audit` like the rest: for a decision, the person
+who made it; for `AgentSeen`, the agent's own request (its actor, `on_behalf_of`,
+`credential_id`, `request_id`). **Last seen** is held in memory only (no event
+per call), so after a restart it is the first sight until the agent is asked
+about again. The Agents tab (`/org/<ref>/agents`) shows all of this with the
+forms.
+
+**What a product does with it.** `can()` already says no. To tell the person
+why, read `reason` on the `permissions` answer (`PermissionSet.reason` in
+`@baseworks/org` 2.8.0): `agent_pending_approval` means an owner or admin has
+to approve the agent, `agent_suspended` that it was stopped here. A service that
+asks as itself about a person (`user_id`) is asking about the person, not an
+agent; forward the agent's own token to have the agent's standing applied.
+Webhook events (`org.agent.pending`, `.approved`, `.suspended`) wait for
+webhooks-service.
+
+### Resolving people by name or email (0.17.0)
+
+`POST /orgs/:ref/members/resolve { refs: string[] }` (at most 50), or, naming the
+organization the way products do, `POST /members/resolve` with `org_id` in the
+body, `X-Org-Id`, or the credential's binding. **Only this organization's
+members** are candidates: an exact email, or a name, without regard to case.
+Each ref answers `{ ref, result: "member", member }`, `{ result: "ambiguous",
+candidates }` or `{ result: "none" }`, in order. A member of any role may ask,
+and so may a member's agent or API token that may **read**; it is a read, so no
+session is needed. A non-member gets 404; a machine, a service, or an agent that
+cannot read gets 403; an agent the organization has not let in or has suspended
+gets 403 with its code. When iam cannot say who the members are it answers `503
+identity_unavailable`, never `none` for everybody.
+
+### The member list under a `bwt_` token
+
+Reported: the member list is empty under a `bwt_` token. Found while building
+0.17.0: this service lists every member under an exchanged API token (an agent's,
+a person's, one bound to the organization), and asks iam for their names with the
+**realm token**, never the `bwt_` (tests in `agents.test.ts` state it). What is
+true and was silent is that the **names and emails** come from iam, and a list
+whose iam call failed had none, with nothing in the log; `profilesFor` now logs
+the status or error. A machine's `bwt_` (an organization key) is `403`, by design
+(ADR 0004). `GET /orgs/:ref/members` for a *service* token is still `403` and is
+the request `docs/requests/realm/2026-10-31-list-members-for-registered-app.md`;
+a product that cannot forward the caller's token and falls back to its own
+service identity gets nothing, and that is where "empty" is seen. Forward the
+caller's realm token (`c.get('realm_token')`), or use `members/resolve`.
+
 ### Roles are remembered for a few seconds
 
 The role behind every answer is kept in memory for `ORG_ROLE_CACHE_SECONDS`
@@ -459,6 +560,7 @@ expose = [
 | `/org/<ref>/members` | a member reads; owner or admin writes | Roles, removal. `<ref>` is the slug, id or short id |
 | `/org/<ref>/invitations` | owner or admin | Invite by email and role, see what is pending, withdraw |
 | `/org/invitations/<id>` | the invitee | Accept or decline |
+| `/org/<ref>/agents` | owner or admin | What the organization asks of an agent, the agents it has seen, approve and suspend ([below](#agents-in-an-organization-0170)) |
 | `/org/<ref>/settings` | owner or admin; delete is the owner's | Name; delete, by typing the address |
 
 **Linking to them.** Add `returnTo` — a path, or an absolute URL on an origin
@@ -527,6 +629,7 @@ customer list.
   be a lie when the truth is "this service cannot tell".
 - **No expiry on invitations.** A pending invitation stays valid until it is
   accepted, declined or revoked.
+- **Agent standing:** `last_seen_at` is in memory (one process); a second instance shows its own. The role cache (`ORG_ROLE_CACHE_SECONDS`) is for people; an agent's standing is read on every decision (two small reads), so a suspension is effective on the next call on every instance.
 - **No pagination.** `listOrgs`, `listMembers` and `/all-orgs` return
   everything. Fine at current sizes, not forever.
 

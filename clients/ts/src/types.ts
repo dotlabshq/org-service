@@ -1,9 +1,9 @@
 // Scope-model domain types. Foldbase-native: read-model row shapes (snake_case,
 // as stored) and REST DTOs (camelCase, as the API + CLI consume them).
 
-import type { Role, ScopeKind } from './events.js'
-export type { Role, ScopeKind } from './events.js'
-export { ROLES, SCOPE_KINDS } from './events.js'
+import type { AgentPolicy, AgentState, Role, ScopeKind } from './events.js'
+export type { AgentPolicy, AgentState, Role, ScopeKind } from './events.js'
+export { AGENT_POLICIES, AGENT_STATES, ROLES, SCOPE_KINDS } from './events.js'
 
 // ── read-model rows (snake_case — foldbase read_<name> tables) ────────────────
 
@@ -13,6 +13,29 @@ export interface OrgRow {
   slug: string
   short_id: string
   metadata: string // JSON string
+  /** Absent or null on an organization that never chose: `open`. */
+  agent_policy?: AgentPolicy | null
+  created_at: number
+  updated_at: number
+}
+
+export interface AgentStandingRow {
+  id: string
+  org_id: string
+  agent_id: string
+  actor: string
+  owner_id: string
+  state: 'seen' | 'pending' | 'approved' | 'suspended'
+  /** First seen. */
+  created_at: number
+  decided_at?: number | null
+  updated_at: number
+}
+
+export interface MemberAgentsRow {
+  id: string
+  org_id: string
+  user_id: string
   created_at: number
   updated_at: number
 }
@@ -252,6 +275,42 @@ export interface PermissionSet {
   /** The role that produced it: a member's role, a key's, `service`, or `none`. */
   role: Role | 'none' | 'service'
   permissions: string[]
+  /** 0.17: why `role` is `none` for an agent that is a member's: `agent_pending_approval` or `agent_suspended`. */
+  reason?: AgentRefusal
+}
+
+/** Why an agent of a member is not allowed here: it waits for approval, or it was suspended in this organization. */
+export type AgentRefusal = 'agent_pending_approval' | 'agent_suspended'
+
+/** An agent's standing in one organization, as the Agents tab shows it. */
+export interface AgentStanding {
+  agent_id: string
+  /** `agent:software@basri`. */
+  actor: string
+  /** The person it works for. */
+  owner_id: string
+  owner_email?: string
+  owner_name?: string
+  /** What it is now: `pending` when the current policy would not let it work yet. */
+  state: AgentState
+  first_seen_at: number
+  /** The latest this process saw; this service does not write an event per call, so after a restart it is the first sight until the agent is asked about again. */
+  last_seen_at: number
+  /** Under policy `member`: this agent works because its owner's agents are allowed. */
+  member_allowed: boolean
+}
+
+/** One answer of `POST /members/resolve`. */
+export type MemberRef =
+  | { ref: string; result: 'member'; member: ResolvedMember }
+  | { ref: string; result: 'ambiguous'; candidates: ResolvedMember[] }
+  | { ref: string; result: 'none' }
+
+export interface ResolvedMember {
+  user_id: string
+  role: Role
+  email?: string
+  name?: string
 }
 
 /** The effective role a user holds at a scope (org role, inherited downward). */
@@ -259,6 +318,8 @@ export interface EffectiveRole {
   role: Role | 'none'
   /** The scope that produced the role — the root org in v1. */
   via?: { scope_id: string; scope_kind: 'org' }
+  /** 0.17: the role is `none` because this agent of a member is not allowed here. */
+  reason?: AgentRefusal
 }
 
 /** The PDP verdict for one `check`. */
@@ -277,7 +338,7 @@ export interface CheckResult {
    * `kind_not_allowed`: the action lists the kind of principal asking
    * (`deny_kinds`).
    */
-  reason?: 'no_policy' | 'insufficient_role' | 'insufficient_scope' | 'person_only' | 'session_only' | 'service_not_allowed' | 'kind_not_allowed'
+  reason?: 'no_policy' | 'insufficient_role' | 'insufficient_scope' | 'person_only' | 'session_only' | 'service_not_allowed' | 'kind_not_allowed' | AgentRefusal
 }
 
 /** One refused `POST /authz/check`, as an organization's admin reads it. */

@@ -1,6 +1,6 @@
 import { escapeHtml as e, layout, type Brand, type Lang, type Theme } from '@baseworks/core/pages'
-import type { Invitation, Membership, Organization, Role } from '@baseworks/org'
-import { ROLES } from '@baseworks/org/events'
+import type { AgentPolicy, AgentStanding, Invitation, Membership, Organization, Role } from '@baseworks/org'
+import { AGENT_POLICIES, ROLES } from '@baseworks/org/events'
 import type { PublicUrls } from '../lib/urls.js'
 import { flash, type T } from './strings.js'
 
@@ -132,10 +132,12 @@ function roleSelect(p: PageContext, current: Role, cls = 'sm'): string {
 }
 
 /** The header every page inside one organization shares: who it is, your role, the tabs. */
-function orgHead(p: PageContext, org: Org, tab: 'members' | 'invitations' | 'settings'): string {
+type Tab = 'members' | 'invitations' | 'agents' | 'settings'
+
+function orgHead(p: PageContext, org: Org, tab: Tab): string {
   const slug = encodeURIComponent(org.slug)
-  const tabs: Array<['members' | 'invitations' | 'settings', string]> = [['members', p.t('tabMembers')]]
-  if (canManage(org.role)) tabs.push(['invitations', p.t('tabInvitations')], ['settings', p.t('tabSettings')])
+  const tabs: Array<[Tab, string]> = [['members', p.t('tabMembers')]]
+  if (canManage(org.role)) tabs.push(['invitations', p.t('tabInvitations')], ['agents', p.t('tabAgents')], ['settings', p.t('tabSettings')])
   return `    <div class="orghead">
       <span class="av">${e(initials(org.name))}</span>
       <div><h1>${e(org.name)}</h1><span class="slug">${e(org.slug)}</span></div>
@@ -318,6 +320,77 @@ export function invitationProblemPage(p: PageContext, problem: 'gone' | 'no_emai
       ${p.who ? `<p>${t('signedInAs', { who: p.who })}</p>` : ''}
       <a class="btn wide" href="${e(p.urls.auth(`/logout?returnTo=${encodeURIComponent(here)}`))}">${t('otherAccount')}</a>
     </div></div>`,
+  })
+}
+
+// ── /<ref>/agents ────────────────────────────────────────────────────────────
+
+const when = (ms: number) => `${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')} UTC`
+
+export function agentsPage(
+  p: PageContext,
+  org: Org,
+  data: { agent_policy: AgentPolicy; agents: Array<AgentStanding>; allowed_members: string[] },
+  members: Membership[],
+): string {
+  const { t } = p
+  const base = `/${encodeURIComponent(org.slug)}/agents`
+  const form = (path: string, button: string, cls = '') =>
+    `<form method="POST" action="${e(p.urls.ui(path))}">${hiddenReturn(p)}<button class="btn sm${cls}" type="submit">${button}</button></form>`
+
+  const rows = data.agents.map((a) => {
+    const who = a.owner_name || a.owner_email || a.owner_id
+    const id = encodeURIComponent(a.agent_id)
+    const controls = [
+      a.state === 'approved' ? '' : form(`${base}/${id}/approve`, a.state === 'suspended' ? t('unsuspend') : t('approve'), a.state === 'suspended' ? '' : ' primary'),
+      a.state === 'suspended' ? '' : form(`${base}/${id}/suspend`, t('suspend'), ' danger'),
+    ].join('')
+    return `      <div class="row">
+        <span class="av">${e(initials(a.actor.replace(/^agent:/, '')))}</span>
+        <span class="main"><span class="name">${e(a.actor.replace(/^agent:/, ''))}</span><div class="sub">${t('agentOf', { who })} · ${t('agentSeenAt', { first: when(a.first_seen_at), last: when(a.last_seen_at) })}</div></span>
+        <span class="badge${a.state === 'suspended' ? ' owner' : ''}">${t(`state_${a.state}`)}</span>
+        <span class="actions">${controls}</span>
+      </div>`
+  }).join('\n')
+
+  const allowed = new Set(data.allowed_members)
+  const memberRows = members.map((m) => {
+    const label = m.name || m.email || m.user_id
+    const on = allowed.has(m.user_id)
+    return `      <div class="row">
+        <span class="av">${e(initials(label))}</span>
+        <span class="main"><span class="name">${e(label)}</span><div class="sub">${on ? t('agentsAllowed') : t('agentsNotAllowed')}</div></span>
+        <span class="actions">${on
+          ? form(`${base}/members/${encodeURIComponent(m.user_id)}/disallow`, t('stopAllowing'))
+          : form(`${base}/members/${encodeURIComponent(m.user_id)}/allow`, t('allowAgents'), ' primary')}</span>
+      </div>`
+  }).join('\n')
+
+  return frame(p, {
+    title: `${t('tabAgents')} · ${org.name}`,
+    wide: true,
+    body: `${orgHead(p, org, 'agents')}
+    <p class="quiet">${t('agentsHint')}</p>
+    <div class="card">
+      <header><h2>${t('policyTitle')}</h2></header>
+      <div class="body">
+        <form class="stack" method="POST" action="${e(p.urls.ui(`${base}/policy`))}">
+          ${hiddenReturn(p)}
+          ${AGENT_POLICIES.map((v) => `<label><input type="radio" name="agent_policy" value="${v}"${v === data.agent_policy ? ' checked' : ''}> ${t(`policy_${v}`)}</label>`).join('\n          ')}
+          <div><button class="btn primary" type="submit">${t('policySave')}</button></div>
+        </form>
+      </div>
+    </div>
+    <div class="card">
+      <header><h2>${t('agentsTitle')}</h2><span class="hint">${t('agentsCount', { n: data.agents.length })}</span></header>
+${rows || `      <div class="body"><p class="quiet">${t('agentsNone')}</p></div>`}
+    </div>
+    <p class="quiet">${t('agentsSuspendedNote')}</p>
+    ${data.agent_policy === 'member' ? `<div class="card">
+      <header><h2>${t('memberAgentsTitle')}</h2></header>
+      <div class="body"><p class="quiet">${t('memberAgentsHint')}</p></div>
+${memberRows}
+    </div>` : ''}`,
   })
 }
 

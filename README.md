@@ -456,10 +456,7 @@ refuse such an agent with `403` and the same code as `error`, writing nothing.
 **`act`.** A role agent working through a connection (`act` on the principal,
 RFC 8693) is let through only if **both** it and the connection's own agent are
 not suspended; the connection is held to nothing else (no approval of its own).
-`act` is not in `@baseworks/auth` 2.3.0 yet: `src/lib/act.ts` reads
-`principal.act` defensively and is the one file that changes when it is. The
-connection's id is `act.sub` when the principal carries it, else it is known by
-its actor string (`actor:agent:claude-code@basri`).
+`act` is `Principal.act = { sub, actor }` from `@baseworks/auth` 2.4.0 (`src/lib/act.ts`); the connection's standing is keyed by `act.sub`, its iam id.
 
 **Deciding** is for an owner or an admin **who signed in** (`isSession`): a
 token, an agent, a machine or a service gets `403`, and every refusal writes
@@ -480,8 +477,8 @@ per call), so after a restart it is the first sight until the agent is asked
 about again. The Agents tab (`/org/<ref>/agents`) shows all of this with the
 forms.
 
-**What a product does with it.** `can()` already says no. To tell the person
-why, read `reason` on the `permissions` answer (`PermissionSet.reason` in
+**What a product does with it.** `can()` already says no. `requireOrg` (`@baseworks/org/hono`) now answers `403 { error: 'agent_pending_approval' | 'agent_suspended', message }` instead of `forbidden` for such an agent, every other refusal unchanged. To tell the person
+why from `permissions()`, read `reason` on the `permissions` answer (`PermissionSet.reason` in
 `@baseworks/org` 2.8.0): `agent_pending_approval` means an owner or admin has
 to approve the agent, `agent_suspended` that it was stopped here. A service that
 asks as itself about a person (`user_id`) is asking about the person, not an

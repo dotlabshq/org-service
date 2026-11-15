@@ -21,8 +21,12 @@ import { signHs256Jwt } from '@baseworks/auth/jwt'
 import { resetAuthExchange } from '@baseworks/auth/hono'
 import { JWT_SECRET, bootTestFoldBase, makeServiceToken, makeTestApp, type TestFoldBase } from './setup.js'
 import { agent, humanToken, json, legacyAssistant, machine, service, session, type App } from './kit.js'
+import { Hono } from 'hono'
+import { requireAuth } from '@baseworks/auth/hono'
+import { requireOrg } from '../../clients/ts/src/hono.js'
 import { createOrgClient } from '../../clients/ts/src/client.js'
 import { registerDefinitions } from '../app.js'
+import { principalOf } from '@baseworks/auth/principal'
 import { actOf } from '../lib/act.js'
 import { resetIdentityCache } from '../lib/identity.js'
 import { createStore, type Principal } from '../store.js'
@@ -286,7 +290,7 @@ describe('act: the connection behind a role agent is checked too', () => {
     store = createStore(client)
   })
 
-  const through = (agentId: string, connection: { id?: string; actor: string } | undefined): Principal => ({
+  const through = (agentId: string, connection: { id: string; actor: string } | undefined): Principal => ({
     kind: 'person', user_id: 'u-member', credential: { kind: 'token' },
     who: { kind: 'agent', actor: `agent:${agentId}@u-member`, actor_id: agentId, on_behalf_of: 'user:u-member', via: 'oauth', ...(connection ? { act: connection } : {}) },
   })
@@ -321,17 +325,23 @@ describe('act: the connection behind a role agent is checked too', () => {
     expect(await asked(through('ag-software', CONNECTION))).toMatchObject({ role: 'member' })
   })
 
-  it('a connection that names no id is known by its actor', async () => {
-    await asked(through('ag-software', { actor: 'agent:claude-code@u-member' }))
-    expect((await ofType('AgentSeen')).map((e) => e.payload.agent_id)).toContain('actor:agent:claude-code@u-member')
+  it('through a real token: act.sub keys the connection\'s standing, and suspending it stops the call', async () => {
+    const token = signHs256Jwt({
+      sub: 'ag-software', type: 'assistant', kind: 'agent', via: 'oauth', actor: 'agent:software@u-member', on_behalf_of: 'user:u-member',
+      credential_id: 'grant_1', act: { sub: 'ag-claude-code', actor: 'agent:claude-code@u-member' },
+    } as never, JWT_SECRET, 3600)
+    expect((await perms(token)).role).toBe('member')
+    const seen = await ofType('AgentSeen')
+    expect(seen.map((e) => e.payload.agent_id).sort()).toEqual(['ag-claude-code', 'ag-software'])
+    expect(seen.find((e) => e.payload.agent_id === 'ag-claude-code')!.payload.actor).toBe('agent:claude-code@u-member')
+    await call('POST', '/api/orgs/acme/agents/ag-claude-code/suspend', session(OWNER))
+    expect(await perms(token)).toMatchObject({ role: 'none', reason: 'agent_suspended' })
   })
 
   it('actOf reads only what is plainly a connection and ignores the rest', () => {
-    const p = (act: unknown) => ({ kind: 'agent', id: 'a', actor: 'agent:a@b', via: 'oauth', act }) as never
-    expect(actOf(p({ actor: 'agent:claude-code@basri', sub: 'a1' }))).toEqual({ id: 'a1', actor: 'agent:claude-code@basri' })
-    expect(actOf(p({ actor: 'agent:claude-code@basri' }))).toEqual({ actor: 'agent:claude-code@basri' })
-    for (const junk of [undefined, null, 'agent:x@y', 7, {}, { actor: 'user:basri' }, { actor: 'agent:' }, { actor: ['agent:a@b'] }]) expect(actOf(p(junk))).toBeUndefined()
-    expect(actOf({ kind: 'agent', id: 'a', actor: 'agent:a@b', via: 'token' } as never)).toBeUndefined()
+    const claims = (act: unknown) => principalOf({ sub: 'a', type: 'assistant', kind: 'agent', via: 'oauth', on_behalf_of: 'user:basri', act })
+    expect(actOf(claims({ actor: 'agent:claude-code@basri', sub: 'a1' }))).toEqual({ id: 'a1', actor: 'agent:claude-code@basri' })
+    for (const junk of [undefined, null, 'agent:x@y', 7, {}, { actor: 'agent:claude-code@basri' }, { sub: 'a1', actor: 'user:basri' }, { sub: 'a1', actor: ['agent:a@b'] }]) expect(actOf(claims(junk))).toBeUndefined()
   })
 })
 
@@ -681,5 +691,36 @@ describe('the client', () => {
     expect(await agentClient.permissions({ app: 'quillpath', scope_id: orgId })).toMatchObject({ role: 'none', reason: 'agent_pending_approval' })
     expect(await agentClient.effectiveRole(orgId)).toEqual({ role: 'none', reason: 'agent_pending_approval' })
     expect(await agentClient.check({ app: 'quillpath', action: 'deal.read', scope_id: orgId })).toMatchObject({ allowed: false, reason: 'agent_pending_approval' })
+  })
+})
+
+describe('requireOrg tells a product why an agent was refused', () => {
+  const viaApp = ((url: string | URL | Request, init?: RequestInit) => app.app.fetch(new Request(url, init))) as typeof fetch
+  const get = (token: string, org = 'acme') => {
+    const a = new Hono()
+    a.use('*', requireAuth)
+    a.use('*', requireOrg({ base_url: 'http://org.test/api', fetch: viaApp }))
+    a.get('/x', (c) => c.json({ role: c.get('org_role') }))
+    return a.fetch(new Request('http://svc/x', { headers: { Authorization: `Bearer ${token}`, 'X-Org-Id': org } }))
+  }
+
+  it('pending and suspended answer 403 with the reason as the error and a sentence saying who can lift it', async () => {
+    await policy('agent')
+    const pending = await get(SOFTWARE)
+    expect(pending.status).toBe(403)
+    expect(await json(pending)).toEqual({ error: 'agent_pending_approval', message: expect.stringMatching(/owner or admin can approve/) })
+    await call('POST', '/api/orgs/acme/agents/ag-software/approve', session(OWNER))
+    expect(await json(await get(SOFTWARE))).toEqual({ role: 'member' })
+    await call('POST', '/api/orgs/acme/agents/ag-software/suspend', session(OWNER))
+    const suspended = await get(SOFTWARE)
+    expect(suspended.status).toBe(403)
+    expect(await json(suspended)).toEqual({ error: 'agent_suspended', message: expect.stringMatching(/owner or admin can allow it again/) })
+  })
+
+  it('every other refusal is what it was: a stranger, a person, an agent of a stranger', async () => {
+    const same = { error: 'forbidden', message: 'Not a member of this org' }
+    expect(await json(await get(session('u-stranger')))).toEqual(same)
+    expect(await json(await get(agent('ag-x', 'u-stranger')))).toEqual(same)
+    expect(await json(await get(agent('a0', undefined)))).toEqual(same)
   })
 })

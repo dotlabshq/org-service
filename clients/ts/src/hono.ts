@@ -90,7 +90,7 @@ export type ResolvedOrg = {
 export type OrgRefusal = {
   ok: false
   status: 400 | 403 | 404 | 502
-  error: 'org_required' | 'forbidden' | 'org_not_found' | 'org_mismatch' | 'scope_not_found' | 'authz_unavailable'
+  error: 'org_required' | 'forbidden' | 'agent_pending_approval' | 'agent_suspended' | 'org_not_found' | 'org_mismatch' | 'scope_not_found' | 'authz_unavailable'
   message: string
 }
 
@@ -116,8 +116,16 @@ export async function resolveOrgContext(opts: ResolveOrgOptions, input: ResolveO
     orgRole = 'service'
   } else {
     try {
-      const { role, via } = await org.effectiveRole(orgRef)
+      const { role, via, reason } = await org.effectiveRole(orgRef)
       if (role === 'none') {
+        // An agent of a member that this organization does not let work: say why,
+        // so a product can tell the model or the person what to do.
+        if (reason === 'agent_pending_approval') {
+          return { ok: false, status: 403, error: reason, message: 'This agent is waiting for approval in this organization; an owner or admin can approve it on the organization\'s Agents page' }
+        }
+        if (reason === 'agent_suspended') {
+          return { ok: false, status: 403, error: reason, message: 'This agent is suspended in this organization; an owner or admin can allow it again on the organization\'s Agents page' }
+        }
         // Not 404: the org may well exist. A non-member learns nothing more
         // than "not yours" — the PDP already hid whether `orgRef` is real by
         // answering the same way for a stranger and for a ghost.

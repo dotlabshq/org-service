@@ -66,7 +66,7 @@ export interface Actor {
   via: string
   credential_id?: string
   /** The connection the agent works through, when the token says so (see `lib/act.ts`). */
-  act?: { id?: string; actor: string }
+  act?: { id: string; actor: string }
 }
 
 /** An agent as an organization knows it: its id (or, for a connection behind `act`, its actor), what it is called, and whose it is. */
@@ -74,7 +74,7 @@ export interface AgentRef {
   agent_id: string
   actor: string
   owner_id: string
-  act?: { id?: string; actor: string }
+  act?: { id: string; actor: string }
 }
 
 /** The agent behind a decision, when it is one that works for a person. */
@@ -968,7 +968,7 @@ export function createStore(fb: FoldBase) {
     }
 
     const own = await stateOf(agent, true)
-    const through = agent.act ? await stateOf({ agent_id: agent.act.id ?? `actor:${agent.act.actor}`, actor: agent.act.actor }, false) : 'allowed'
+    const through = agent.act ? await stateOf({ agent_id: agent.act.id, actor: agent.act.actor }, false) : 'allowed'
     if (own === 'suspended' || through === 'suspended') return 'agent_suspended'
     return own === 'pending' ? 'agent_pending_approval' : null
   }

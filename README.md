@@ -429,6 +429,8 @@ nothing a caller sees changes except one line in the log per agent.
 | `member` | works once an owner or admin allowed *this member's agents* (once), or approved that agent |
 | `agent` | is `pending` until an owner or admin approves it |
 
+Where approval is asked for (`member`, `agent`), an agent whose person is an **owner or admin** of the organization when it is first seen starts `approved`; a later demotion leaves it approved, and agents first seen after it start as the policy says.
+
 Under every policy an owner or admin can **suspend one agent in this
 organization**; it keeps working in others, and its person is not touched.
 

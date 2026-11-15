@@ -242,7 +242,8 @@ export const AgentStandingEvents = defineAggregate('agent_standing', {
     /** The person the agent works for. */
     owner_id: z.string(),
     /** What the policy made of it then: `pending` when approval was needed. */
-    state: z.enum(['seen', 'pending']),
+    /** `approved` when the policy asks for approval and its owner is an owner or admin of the organization at that moment. */
+    state: z.enum(['seen', 'pending', 'approved']),
     at: z.number().int(),
   }),
   AgentApproved: z.object({ state: z.literal('approved'), at: z.number().int() }),

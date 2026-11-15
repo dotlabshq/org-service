@@ -186,6 +186,32 @@ describe('policy member: an owner or admin allows a member\'s agents once', () =
   })
 })
 
+describe('owners\' and admins\' agents start approved where approval is asked for', () => {
+  const stateOf = async (id: string) => (await json<{ agents: Array<{ agent_id: string; state: string }> }>(await app.get('/api/orgs/acme/agents', session(OWNER)))).agents.find((a) => a.agent_id === id)?.state
+  for (const chosen of ['member', 'agent']) {
+    it(`under ${chosen}: an owner's and an admin's agent work at once, a member's waits; a demotion changes only agents first seen after it`, async () => {
+      await policy(chosen)
+      expect((await perms(agent('ag-o', OWNER))).role).toBe('owner')
+      expect((await perms(agent('ag-a', 'u-admin'))).role).toBe('admin')
+      expect((await perms(SOFTWARE)).reason).toBe('agent_pending_approval')
+      expect(await stateOf('ag-o')).toBe('approved')
+      expect(await stateOf('ag-a')).toBe('approved')
+      const seen = await ofType('AgentSeen')
+      expect(seen.map((e) => [e.payload.agent_id, e.payload.state]).sort()).toEqual([['ag-a', 'approved'], ['ag-o', 'approved'], ['ag-software', 'pending']])
+
+      expect((await call('PATCH', '/api/orgs/acme/members/u-admin', session(OWNER), { role: 'member' })).status).toBe(200)
+      expect((await perms(agent('ag-a', 'u-admin'))).role).toBe('member') // already approved, stays so
+      expect((await perms(agent('ag-a2', 'u-admin'))).reason).toBe('agent_pending_approval') // first seen after
+      expect(await stateOf('ag-a2')).toBe('pending')
+    })
+  }
+
+  it('under open nothing changes: every agent is simply seen', async () => {
+    await perms(agent('ag-o', OWNER))
+    expect(await stateOf('ag-o')).toBe('seen')
+  })
+})
+
 describe('suspending, under every policy', () => {
   for (const chosen of ['open', 'member', 'agent']) {
     it(`under ${chosen}: a suspended agent is refused here with agent_suspended and works as soon as it is approved again`, async () => {

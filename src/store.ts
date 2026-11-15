@@ -924,7 +924,7 @@ export function createStore(fb: FoldBase) {
   }
 
   /** The first sight of an agent, written once; a second writer is refused by the version and reads what the first wrote. */
-  async function noteAgent(orgId: string, agent: { agent_id: string; actor: string; owner_id: string }, state: 'seen' | 'pending', audit: Audit): Promise<void> {
+  async function noteAgent(orgId: string, agent: { agent_id: string; actor: string; owner_id: string }, state: 'seen' | 'pending' | 'approved', audit: Audit): Promise<void> {
     try {
       await standings.emit(standingId(orgId, agent.agent_id), 0, 'AgentSeen', {
         org_id: orgId, agent_id: agent.agent_id, actor: agent.actor, owner_id: agent.owner_id, state, at: Date.now(),
@@ -955,7 +955,11 @@ export function createStore(fb: FoldBase) {
       let row = await standingRow(orgId, who.agent_id)
       const lets = gated ? await policyLetsIn(policy, orgId, agent.owner_id) : true
       if (!row && opts.record && opts.audit) {
-        await noteAgent(orgId, { ...who, owner_id: agent.owner_id }, lets ? 'seen' : 'pending', opts.audit)
+        // Where approval is asked for, an owner's or admin's agent starts approved; a later
+        // demotion leaves it so, and agents first seen after it start pending.
+        const ownerRole = gated && policy !== 'open' ? await roleOf(orgId, agent.owner_id) : null
+        const start = ownerRole === 'owner' || ownerRole === 'admin' ? 'approved' : lets ? 'seen' : 'pending'
+        await noteAgent(orgId, { ...who, owner_id: agent.owner_id }, start, opts.audit)
         row = await standingRow(orgId, who.agent_id)
       }
       if (row?.state === 'suspended') return 'suspended'

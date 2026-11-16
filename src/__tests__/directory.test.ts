@@ -44,7 +44,7 @@ const AGENTS = [
   iamAgent('ag-platform', 'platform', 'u-member'),
   iamAgent('ag-platform2', 'platform', 'u-member2'),
   iamAgent('ag-claude', 'claude-code', 'u-member', 'client'),
-  iamAgent('ag-old', 'old', 'u-member', 'role', 'removed'),
+  iamAgent('ag-susp', 'parked', 'u-member', 'role', 'suspended'),
   iamAgent('ag-sam', 'software', 'u-stranger'),
   iamAgent('ag-gus', 'gusbot', 'u-globex'),
 ]
@@ -59,7 +59,10 @@ beforeAll(async () => {
       if (req.url?.endsWith('/service-token')) return void res.end(JSON.stringify({ token: 'svc', expires_in: 3600 }))
       if (iamDown) { res.statusCode = 503; return void res.end('{}') }
       if (req.url?.endsWith('/_/agents/of-users')) {
+        // as iam 0.12.1: only a service token, `user_ids` strings; removed agents are not listed
+        if (req.headers.authorization !== 'Bearer svc') { res.statusCode = 403; return void res.end('{"error":"forbidden"}') }
         const ids: string[] = JSON.parse(body).user_ids
+        if (!Array.isArray(ids) || ids.some((i) => typeof i !== 'string')) { res.statusCode = 400; return void res.end('{"error":"bad_request"}') }
         return void res.end(JSON.stringify({
           agents: AGENTS.filter((a) => ids.includes(a.owner_id)),
           handles: Object.fromEntries(ids.filter((id) => HANDLES[id]).map((id) => [id, HANDLES[id]])),
@@ -109,7 +112,7 @@ describe('the directory', () => {
     const d = await directory(session('u-viewer'))
     expect(d.members.map((m) => m['user_id']).sort()).toEqual([OWNER, 'u-admin', 'u-member', 'u-member2', 'u-viewer'].sort())
     expect(d.members.find((m) => m['user_id'] === 'u-member')).toEqual({ user_id: 'u-member', role: 'member', email: 'mert@acme.test', name: 'Mert Member', handle: 'mert' })
-    expect(d.agents.map((a) => a['agent_id']).sort()).toEqual(['ag-claude', 'ag-platform', 'ag-platform2', 'ag-software'])
+    expect(d.agents.map((a) => a['agent_id']).sort()).toEqual(['ag-claude', 'ag-platform', 'ag-platform2', 'ag-software', 'ag-susp'])
     expect(d.agents.find((a) => a['agent_id'] === 'ag-software')).toEqual({ agent_id: 'ag-software', name: 'software', actor: 'agent:software@mert', owner_id: 'u-member', kind: 'role', standing: 'none' })
     expect(d.agents.find((a) => a['agent_id'] === 'ag-claude')).toMatchObject({ kind: 'client', standing: 'none' })
   })
@@ -177,6 +180,12 @@ describe('the directory', () => {
 })
 
 describe('resolving agents', () => {
+  it('a suspended agent in iam is listed and resolves (its standing here is separate); a removed one is not listed by iam, so its name reads as unborn', async () => {
+    const r = await resolve(session('u-viewer'), ['parked@mert', 'old@mert'])
+    expect(r[0]).toMatchObject({ result: 'agent', agent: { agent_id: 'ag-susp', standing: 'none' } })
+    expect(r[1]!['result']).toBe('unborn') // iam does not say a name was removed; first use would be refused there
+  })
+
   const asMember = session('u-viewer')
 
   it('name@handle and agent:name@handle name one agent of that member', async () => {
@@ -206,9 +215,9 @@ describe('resolving agents', () => {
     expect(r[1]).toMatchObject({ result: 'unborn', unborn: { owner_id: 'u-member2', actor: 'agent:reviewer@meryem' } })
   })
 
-  it('is none for a handle that is not this organization\'s member, a name that could never be an agent, a removed agent, and agent: with no handle', async () => {
-    const r = await resolve(asMember, ['software@sam', 'reviewer@gus', 'Bad Name@mert', '1abc@mert', 'old@mert', 'agent:software', 'software@nobody'])
-    expect(r.map((x) => x['result'])).toEqual(['none', 'none', 'none', 'none', 'none', 'none', 'none'])
+  it('is none for a handle that is not this organization\'s member, a name that could never be an agent, and agent: with no handle', async () => {
+    const r = await resolve(asMember, ['software@sam', 'reviewer@gus', 'Bad Name@mert', '1abc@mert', 'agent:software', 'software@nobody'])
+    expect(r.map((x) => x['result'])).toEqual(['none', 'none', 'none', 'none', 'none', 'none'])
   })
 
   it('another person\'s agent resolves only under that person\'s handle: platform@mert is not meryem\'s', async () => {

@@ -512,14 +512,13 @@ owner or admin on the Agents tab. Only this organization's members and **their**
 bare name. Answers: `agent` (`{ agent_id, name, actor, owner_id, kind, standing }`), `ambiguous` (candidates; a bare name
 several members' agents have), `none`, and **`unborn`** — the handle is a member's and the name is a valid role name
 (`^[a-z][a-z0-9-]{0,31}$`) but the agent does not exist yet (iam creates it at its first use):
-`{ name, owner_id, actor }` is what it will have, so work can be assigned before its first session. A removed name is `none`
-(it is not re-created by first use). A bare name that is also a member's name or email resolves to the member, as before;
+`{ name, owner_id, actor }` is what it will have, so work can be assigned before its first session. A bare name that is also a member's name or email resolves to the member, as before;
 `mert@acme.test` is an email first. Another person's agent resolves only under that person's handle; another organization's
 never does.
 
 The agents and handles come from iam (`POST /_/agents/of-users`, iam 0.12.1), asked as org-service itself, so org needs a
-service token: `ORG_AUTH_CLIENT_SECRET` (an entry of auth's `AUTH_SERVICE_CLIENTS` for `ORG_AUTH_CLIENT_ID`, default
-`org-service`) and `AUTH_URL`, besides `IAM_SERVICE_URL`. Without them, or with iam silent, the directory and any resolve
+service token (iam admits it through `IAM_AGENT_LOOKUP_CALLERS`, default `org-service`, so `ORG_AUTH_CLIENT_ID` must stay that name): `ORG_AUTH_CLIENT_SECRET` (an entry of auth's `AUTH_SERVICE_CLIENTS` for `ORG_AUTH_CLIENT_ID`, default
+`org-service`) and `AUTH_URL`, besides `IAM_SERVICE_URL`. iam lists suspended agents but not removed ones, so a name that was removed reads as `unborn` here although iam would refuse to create it again. Without the env, or with iam silent, the directory and any resolve
 that must look at agents answer `503 identity_unavailable`, never an empty answer.
 
 ### The member list under a `bwt_` token

@@ -229,9 +229,8 @@ export function orgsRouter(store: Store) {
         if (!owner) return { ref, result: 'none' }
         const found = live.find((a) => a.owner_id === owner && a.name.toLowerCase() === name)
         if (found) return { ref, result: 'agent', agent: asAgent(found) }
-        // Names that were removed are not made again by first use, so they are not "unborn" either.
-        const removed = (iam?.agents ?? []).some((a) => a.owner_id === owner && a.name.toLowerCase() === name)
-        if (removed || !AGENT_NAME.test(name)) return { ref, result: 'none' }
+        // iam does not list a removed agent, and first use will not re-create its name; that case reads as unborn here (README).
+        if (!AGENT_NAME.test(name)) return { ref, result: 'none' }
         return { ref, result: 'unborn', unborn: { name, owner_id: owner, actor: `agent:${name}@${iam!.handles[owner] ?? handle}` } }
       }
       if (explicit) return { ref, result: 'none' }

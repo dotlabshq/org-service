@@ -340,7 +340,8 @@ export type MemberRef =
   | { ref: string; result: 'agent'; agent: DirectoryAgent }
   | { ref: string; result: 'unborn'; unborn: { name: string; owner_id: string; actor: string } }
   | { ref: string; result: 'ambiguous'; candidates: Array<ResolvedMember | DirectoryAgent> }
-  | { ref: string; result: 'none' }
+  /** `agent_removed`: a member's agent by that name existed and was removed; first use will not create it again. */
+  | { ref: string; result: 'none'; reason?: 'agent_removed' }
 
 export interface ResolvedMember {
   user_id: string

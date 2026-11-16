@@ -39,6 +39,7 @@ const HANDLES: Record<string, string> = { [OWNER]: 'olga', 'u-admin': 'adnan', '
 const iamAgent = (id: string, name: string, owner: string, kind: 'role' | 'client' = 'role', state = 'active') => ({
   id, name, actor: `agent:${name}@${HANDLES[owner]}`, owner_id: owner, owner_handle: HANDLES[owner], state, kind, created_at: 1, last_used_at: null,
 })
+const REMOVED = [{ owner_id: 'u-member', name: 'old' }, { owner_id: 'u-stranger', name: 'gone' }, { owner_id: 'u-globex', name: 'gusold' }]
 const AGENTS = [
   iamAgent('ag-software', 'software', 'u-member'),
   iamAgent('ag-platform', 'platform', 'u-member'),
@@ -65,6 +66,7 @@ beforeAll(async () => {
         if (!Array.isArray(ids) || ids.some((i) => typeof i !== 'string')) { res.statusCode = 400; return void res.end('{"error":"bad_request"}') }
         return void res.end(JSON.stringify({
           agents: AGENTS.filter((a) => ids.includes(a.owner_id)),
+          removed: REMOVED.filter((r) => ids.includes(r.owner_id)),
           handles: Object.fromEntries(ids.filter((id) => HANDLES[id]).map((id) => [id, HANDLES[id]])),
         }))
       }
@@ -180,10 +182,14 @@ describe('the directory', () => {
 })
 
 describe('resolving agents', () => {
-  it('a suspended agent in iam is listed and resolves (its standing here is separate); a removed one is not listed by iam, so its name reads as unborn', async () => {
-    const r = await resolve(session('u-viewer'), ['parked@mert', 'old@mert'])
+  it('a suspended agent in iam is listed and resolves (its standing here is separate); a removed name is none with agent_removed, never unborn', async () => {
+    const r = await resolve(session('u-viewer'), ['parked@mert', 'old@mert', 'agent:OLD@Mert', 'old', 'gone@sam', 'gusold@gus'])
     expect(r[0]).toMatchObject({ result: 'agent', agent: { agent_id: 'ag-susp', standing: 'none' } })
-    expect(r[1]!['result']).toBe('unborn') // iam does not say a name was removed; first use would be refused there
+    expect(r[1]).toEqual({ ref: 'old@mert', result: 'none', reason: 'agent_removed' })
+    expect(r[2]).toEqual({ ref: 'agent:OLD@Mert', result: 'none', reason: 'agent_removed' })
+    // a bare name ignores removed names; a stranger's or another organization's removed name says nothing
+    expect(r[3]).toEqual({ ref: 'old', result: 'none' })
+    expect(r.slice(4)).toEqual([{ ref: 'gone@sam', result: 'none' }, { ref: 'gusold@gus', result: 'none' }])
   })
 
   const asMember = session('u-viewer')

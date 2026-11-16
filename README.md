@@ -518,7 +518,7 @@ never does.
 
 The agents and handles come from iam (`POST /_/agents/of-users`, iam 0.12.1), asked as org-service itself, so org needs a
 service token (iam admits it through `IAM_AGENT_LOOKUP_CALLERS`, default `org-service`, so `ORG_AUTH_CLIENT_ID` must stay that name): `ORG_AUTH_CLIENT_SECRET` (an entry of auth's `AUTH_SERVICE_CLIENTS` for `ORG_AUTH_CLIENT_ID`, default
-`org-service`) and `AUTH_URL`, besides `IAM_SERVICE_URL`. iam lists suspended agents but not removed ones, so a name that was removed reads as `unborn` here although iam would refuse to create it again. Without the env, or with iam silent, the directory and any resolve
+`org-service`) and `AUTH_URL`, besides `IAM_SERVICE_URL`. A name its owner removed answers `none` with `reason: "agent_removed"` (iam lists them in `removed`; a bare name ignores them). Without the env, or with iam silent, the directory and any resolve
 that must look at agents answer `503 identity_unavailable`, never an empty answer.
 
 ### The member list under a `bwt_` token

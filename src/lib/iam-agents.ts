@@ -25,6 +25,8 @@ export interface IamAgent {
 export interface AgentsOfUsers {
   agents: IamAgent[]
   handles: Record<string, string>
+  /** Names their owners removed: iam does not create them again by first use. */
+  removed: Array<{ owner_id: string; name: string }>
 }
 
 let source: { key: string; token: ServiceTokenSource } | undefined
@@ -44,7 +46,7 @@ export async function agentsOfUsers(userIds: string[], env: NodeJS.ProcessEnv = 
   const base = env['IAM_SERVICE_URL']
   const token = tokenFor(env)
   if (!base || !token) return null
-  if (userIds.length === 0) return { agents: [], handles: {} }
+  if (userIds.length === 0) return { agents: [], handles: {}, removed: [] }
   try {
     const res = await fetch(`${base.replace(/\/+$/, '')}/_/agents/of-users`, {
       method: 'POST',
@@ -57,7 +59,7 @@ export async function agentsOfUsers(userIds: string[], env: NodeJS.ProcessEnv = 
       return null
     }
     const body = (await res.json()) as Partial<AgentsOfUsers>
-    return { agents: Array.isArray(body.agents) ? body.agents : [], handles: body.handles && typeof body.handles === 'object' ? body.handles : {} }
+    return { agents: Array.isArray(body.agents) ? body.agents : [], handles: body.handles && typeof body.handles === 'object' ? body.handles : {}, removed: Array.isArray(body.removed) ? body.removed : [] }
   } catch (err) {
     console.error(`[org] iam did not answer /_/agents/of-users (${(err as Error).name})`)
     return null

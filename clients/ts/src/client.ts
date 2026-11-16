@@ -20,6 +20,7 @@ import type {
   AgentPolicy,
   AgentStanding,
   MemberRef,
+  Directory,
 } from './types.js'
 
 export type {
@@ -30,6 +31,10 @@ export type {
   AgentStandingRow,
   MemberAgentsRow,
   MemberRef,
+  Directory,
+  DirectoryAgent,
+  DirectoryMember,
+  DirectoryStanding,
   ResolvedMember,
   AuthzDenial,
   AuthzDenialRow,
@@ -232,13 +237,24 @@ export class OrgClient {
 
   /**
    * Who these names or emails are, among this organization's members only (at
-   * most 50): an exact email or a name without regard to case. Each ref comes
-   * back as `member`, `ambiguous` (with its candidates) or `none`, in the
-   * order asked. A member, or an agent of one that may read, may ask.
+   * most 50): an exact email or a name without regard to case, or (0.17.1) an
+   * agent: `name@handle`, `agent:name@handle` or a bare agent name. Each ref
+   * comes back as `member`, `agent`, `ambiguous` (with its candidates), `unborn`
+   * (a member's agent that does not exist yet) or `none`, in the order asked. A member, or an agent of one that may read, may ask.
    */
   async resolveMembers(ref: string, refs: string[]): Promise<MemberRef[]> {
     const { results } = await this.api<{ results: MemberRef[] }>('POST', `/orgs/${encodeURIComponent(ref)}/members/resolve`, { refs })
     return results
+  }
+
+  /**
+   * The organization's people and their agents, for its members (and a member's
+   * agent that may read): who, with role, email, name and handle; which agents,
+   * whose, and each one's standing here (`none` for one never seen). It only
+   * reads; approving stays with an owner or admin on the Agents tab.
+   */
+  async directory(ref: string): Promise<Directory> {
+    return this.api<Directory>('GET', `/orgs/${encodeURIComponent(ref)}/directory`)
   }
 
   // ── agents' standing (0.17) ────────────────────────────────────────────────

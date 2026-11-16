@@ -496,12 +496,15 @@ const PEOPLE: Record<string, { email: string; name: string }> = {
 describe('resolving people in an organization', () => {
   beforeAll(async () => {
     iam = createServer((req, res) => {
-      seenBearers.push(String(req.headers.authorization))
       let body = ''
       req.on('data', (d) => { body += d })
       req.on('end', () => {
-        const ids: string[] = JSON.parse(body).ids
         res.setHeader('content-type', 'application/json')
+        // org's own service token, and the agents of the members (none here; directory.test.ts has some)
+        if (req.url?.endsWith('/service-token')) return void res.end(JSON.stringify({ token: 'svc', expires_in: 3600 }))
+        if (req.url?.endsWith('/_/agents/of-users')) return void res.end(JSON.stringify({ agents: [], handles: {} }))
+        seenBearers.push(String(req.headers.authorization))
+        const ids: string[] = JSON.parse(body).ids
         res.end(JSON.stringify({ users: ids.filter((id) => PEOPLE[id]).map((id) => ({ id, ...PEOPLE[id] })) }))
       })
     })
@@ -511,7 +514,10 @@ describe('resolving people in an organization', () => {
   beforeEach(() => {
     seenBearers = []
     resetIdentityCache()
-    process.env['IAM_SERVICE_URL'] = `http://127.0.0.1:${(iam.address() as { port: number }).port}`
+    const url = `http://127.0.0.1:${(iam.address() as { port: number }).port}`
+    process.env['IAM_SERVICE_URL'] = url
+    process.env['AUTH_URL'] = url
+    process.env['ORG_AUTH_CLIENT_SECRET'] = 'test-secret'
   })
 
   const resolve = (token: string, refs: unknown, path = '/api/orgs/acme/members/resolve') => call('POST', path, token, { refs })

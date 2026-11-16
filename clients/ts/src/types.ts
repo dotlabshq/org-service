@@ -300,10 +300,46 @@ export interface AgentStanding {
   member_allowed: boolean
 }
 
-/** One answer of `POST /members/resolve`. */
+/** An agent's standing as the directory and resolve say it: `none` for an agent this organization has not seen. */
+export type DirectoryStanding = 'none' | 'seen' | 'pending' | 'approved' | 'suspended'
+
+/** One agent of one of the organization's members. */
+export interface DirectoryAgent {
+  agent_id: string
+  name: string
+  /** `agent:software@basri`. */
+  actor: string
+  owner_id: string
+  /** `role`: made by naming it (`as: software`); `client`: the agent of a connection. */
+  kind: 'role' | 'client'
+  standing: DirectoryStanding
+}
+
+export interface DirectoryMember {
+  user_id: string
+  role: Role
+  email?: string
+  name?: string
+  handle?: string
+}
+
+/** An organization's people and their agents, for its members (0.17.1). */
+export interface Directory {
+  members: DirectoryMember[]
+  agents: DirectoryAgent[]
+}
+
+/**
+ * One answer of `POST /members/resolve`, in the order asked. `agent`: an agent of one of
+ * this organization's members. `unborn`: the handle is a member's and the name is valid,
+ * but the agent does not exist yet (it is created at its first use): `owner_id` and the
+ * `actor` it will have.
+ */
 export type MemberRef =
   | { ref: string; result: 'member'; member: ResolvedMember }
-  | { ref: string; result: 'ambiguous'; candidates: ResolvedMember[] }
+  | { ref: string; result: 'agent'; agent: DirectoryAgent }
+  | { ref: string; result: 'unborn'; unborn: { name: string; owner_id: string; actor: string } }
+  | { ref: string; result: 'ambiguous'; candidates: Array<ResolvedMember | DirectoryAgent> }
   | { ref: string; result: 'none' }
 
 export interface ResolvedMember {

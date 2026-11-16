@@ -7,10 +7,11 @@ import { auditOf, requireAuth } from '../lib/auth.js'
 import { actingPerson, boundOrgId, forwardable } from '../lib/acting.js'
 import { StoreError, type Store } from '../store.js'
 import { AgentPolicy, Role } from '@baseworks/org/events'
-import type { MemberRef, ResolvedMember } from '@baseworks/org'
+import type { DirectoryAgent, Directory, MemberRef, ResolvedMember } from '@baseworks/org'
 import { callerEmail, EmailUnavailable, StoreNotFound } from '../lib/caller-email.js'
 import { profilesFor } from '../lib/identity.js'
 import { actOf } from '../lib/act.js'
+import { agentsOfUsers, type IamAgent } from '../lib/iam-agents.js'
 
 const slug = z.string().min(1).regex(/^[a-z0-9-]+$/)
 
@@ -181,6 +182,9 @@ export function orgsRouter(store: Store) {
    * case) or a name (without regard to case); several members with one name
    * are `ambiguous`, with who they are.
    */
+  /** The agent names iam accepts for a role (the design's rule 5); anything else is not an agent that could ever exist. */
+  const AGENT_NAME = /^[a-z][a-z0-9-]{0,31}$/
+
   async function resolveIn(c: Context, orgId: string, refs: string[]): Promise<MemberRef[]> {
     const members = await store.listMembers(orgId)
     const profiles = await profilesFor(members.map((m) => m.user_id), forwardable(c))
@@ -195,12 +199,47 @@ export function orgsRouter(store: Store) {
       }
     })
     const shown = ({ keys: _keys, ...rest }: ResolvedMember & { keys: string[] }): ResolvedMember => rest
-    return refs.map((ref) => {
-      const key = norm(ref)
-      const hits = key ? people.filter((x) => x.keys.includes(key)) : []
-      if (hits.length === 0) return { ref, result: 'none' as const }
-      if (hits.length === 1) return { ref, result: 'member' as const, member: shown(hits[0]!) }
-      return { ref, result: 'ambiguous' as const, candidates: hits.map(shown) }
+
+    // Agents are asked of iam only when some ref is not a member.
+    const byKey = (ref: string) => (norm(ref) ? people.filter((x) => x.keys.includes(norm(ref))) : [])
+    const needsAgents = refs.some((r) => r.trim().toLowerCase().startsWith('agent:') || byKey(r).length === 0)
+    const iam = needsAgents ? await agentsOfUsers(members.map((m) => m.user_id)) : null
+    if (needsAgents && !iam) throw new StoreError(503, 'identity_unavailable', 'the agents of this organization\'s members are not available right now')
+    const standing = needsAgents ? await store.standingStates(orgId) : new Map<string, string>()
+    const memberIds = new Set(members.map((m) => m.user_id))
+    const live = (iam?.agents ?? []).filter((a) => memberIds.has(a.owner_id) && a.state !== 'removed')
+    const handleOwner = new Map(Object.entries(iam?.handles ?? {}).filter(([id]) => memberIds.has(id)).map(([id, h]) => [h.toLowerCase(), id]))
+    const asAgent = (a: IamAgent): DirectoryAgent => ({
+      agent_id: a.id, name: a.name, actor: a.actor, owner_id: a.owner_id, kind: a.kind,
+      standing: (standing.get(a.id) ?? 'none') as DirectoryAgent['standing'],
+    })
+
+    return refs.map((ref): MemberRef => {
+      const hits = byKey(ref)
+      if (hits.length === 1) return { ref, result: 'member', member: shown(hits[0]!) }
+      if (hits.length > 1) return { ref, result: 'ambiguous', candidates: hits.map(shown) }
+
+      const text = norm(ref).replace(/^agent:/, '')
+      const explicit = norm(ref).startsWith('agent:')
+      const at = text.lastIndexOf('@')
+      if (at > 0) {
+        // name@handle: the handle must be one of this organization's members.
+        const name = text.slice(0, at), handle = text.slice(at + 1)
+        const owner = handleOwner.get(handle)
+        if (!owner) return { ref, result: 'none' }
+        const found = live.find((a) => a.owner_id === owner && a.name.toLowerCase() === name)
+        if (found) return { ref, result: 'agent', agent: asAgent(found) }
+        // Names that were removed are not made again by first use, so they are not "unborn" either.
+        const removed = (iam?.agents ?? []).some((a) => a.owner_id === owner && a.name.toLowerCase() === name)
+        if (removed || !AGENT_NAME.test(name)) return { ref, result: 'none' }
+        return { ref, result: 'unborn', unborn: { name, owner_id: owner, actor: `agent:${name}@${iam!.handles[owner] ?? handle}` } }
+      }
+      if (explicit) return { ref, result: 'none' }
+      // A bare name: an agent every member could mean, exactly one of them or it is ambiguous.
+      const named = live.filter((a) => a.name.toLowerCase() === text)
+      if (named.length === 0) return { ref, result: 'none' }
+      if (named.length === 1) return { ref, result: 'agent', agent: asAgent(named[0]!) }
+      return { ref, result: 'ambiguous', candidates: named.map(asAgent) }
     })
   }
 
@@ -218,6 +257,36 @@ export function orgsRouter(store: Store) {
     const row = await store.orgRowByRef(c.req.param('ref'))
     if (!row || !(await store.roleOf(row.id, userId))) throw new StoreError(404, 'not_found')
     return c.json({ results: await resolveIn(c, row.id, c.req.valid('json').refs) })
+  })
+
+  /**
+   * The organization's people and their agents, for its members and for a
+   * member's agent that may read (the door is `actingPerson`, which also turns
+   * away a suspended agent). It only reads: nothing is recorded, and approving
+   * stays with an owner or admin on the Agents tab.
+   */
+  app.get('/orgs/:ref/directory', async (c) => {
+    const userId = memberAsking(c)
+    const row = await store.orgRowByRef(c.req.param('ref'))
+    if (!row || !(await store.roleOf(row.id, userId))) throw new StoreError(404, 'not_found')
+    const members = await store.listMembers(row.id)
+    const profiles = await profilesFor(members.map((m) => m.user_id), forwardable(c))
+    const iam = await agentsOfUsers(members.map((m) => m.user_id))
+    if (!iam) throw new StoreError(503, 'identity_unavailable', 'the people and agents of this organization are not available right now')
+    const standing = await store.standingStates(row.id)
+    const ids = new Set(members.map((m) => m.user_id))
+    const out: Directory = {
+      members: members.map((m) => {
+        const p = profiles.get(m.user_id)
+        const handle = iam.handles[m.user_id]
+        return { user_id: m.user_id, role: m.role, ...(p?.email ? { email: p.email } : {}), ...(p?.name ? { name: p.name } : {}), ...(handle ? { handle } : {}) }
+      }),
+      agents: iam.agents.filter((a) => ids.has(a.owner_id) && a.state !== 'removed').map((a): DirectoryAgent => ({
+        agent_id: a.id, name: a.name, actor: a.actor, owner_id: a.owner_id, kind: a.kind,
+        standing: (standing.get(a.id) ?? 'none') as DirectoryAgent['standing'],
+      })),
+    }
+    return c.json(out)
   })
 
   /**

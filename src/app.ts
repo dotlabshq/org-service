@@ -81,6 +81,7 @@ export function createApp(fb: FoldBase): Hono {
           'denials',
           'agent_standing',
           'members_resolve',
+          'directory',
         ],
       }),
     )

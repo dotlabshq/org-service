@@ -992,6 +992,11 @@ export function createStore(fb: FoldBase) {
     return { agent_policy: policy, agents, allowed_members: allowed }
   }
 
+  /** What each agent seen here is now (`seen | pending | approved | suspended`), by agent id; an agent never seen is not in it. */
+  async function standingStates(orgId: string): Promise<Map<string, AgentStanding['state']>> {
+    return new Map((await listAgents(orgId)).agents.map((a) => [a.agent_id, a.state]))
+  }
+
   /** Choose what the organization asks of an agent. The same choice again writes nothing. */
   async function setAgentPolicy(orgId: string, policy: AgentPolicy, audit: Audit): Promise<AgentPolicy> {
     const cur = (await q.query<OrgRow>('orgs', { where: { id: { eq: orgId } }, limit: 1 })).rows[0]
@@ -1136,7 +1141,7 @@ export function createStore(fb: FoldBase) {
     // scopes
     listScopes, scopeByRef, scopeInOrgByRef, createScope, updateScope, archiveScope, provisionDefaults,
     // PDP
-    effectiveRole, orgOfScope, agentRefusal, listAgents, setAgentPolicy, decideAgent, setMemberAgents, check, decide, permissions, recordDenial, listDenials, registerManifest, setPolicy, listApps, listPolicies,
+    effectiveRole, orgOfScope, agentRefusal, listAgents, standingStates, setAgentPolicy, decideAgent, setMemberAgents, check, decide, permissions, recordDenial, listDenials, registerManifest, setPolicy, listApps, listPolicies,
     // helpers
     toScope,
     _PARENT_KIND: PARENT_KIND,

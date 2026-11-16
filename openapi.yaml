@@ -398,10 +398,13 @@ paths:
       tags: [agents]
       summary: Which members these names or emails are
       description: |
-        At most 50 refs. Only **this organisation's members** are ever
-        candidates: an exact email, or a name, without regard to case. Each ref
-        answers `member`, `ambiguous` (with `candidates`) or `none`, in the
-        order asked. A member of any role may ask, and so may an agent of a
+        At most 50 refs. Only **this organisation's members** (and their
+        agents) are ever candidates: an exact email, or a name, without regard to
+        case; or (0.17.1) an agent: `name@handle`, `agent:name@handle` (the
+        handle must be a member's) or a bare agent name. Each ref answers
+        `member`, `agent`, `ambiguous` (with `candidates`), `unborn` (the handle
+        is a member's and the name valid, but the agent does not exist yet) or
+        `none`, in the order asked. A member of any role may ask, and so may an agent of a
         member whose credential may read. It is a read: an API token with
         `read` is enough, no session. A non-member gets `404`; a machine, a
         service, or an agent that cannot read gets `403`; an agent that this
@@ -447,6 +450,33 @@ paths:
         "400": { description: No organisation named, too many refs }
         "403": { description: Not a credential that may ask }
         "404": { description: Not a member of that organisation }
+
+  /orgs/{ref}/directory:
+    parameters:
+      - { name: ref, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [agents]
+      summary: The organisation's people and their agents (0.17.1)
+      description: |
+        For every member, and a member's agent or API token that may read. Only
+        this organisation's members and their agents; `standing` is `none` for
+        an agent never seen here. Read only, nothing is stored. People and agents
+        come from iam: `503 identity_unavailable` when it cannot say. A non-member
+        gets `404`; a machine, a service or an agent that cannot read, `403`.
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [members, agents]
+                properties:
+                  members: { type: array, items: { $ref: "#/components/schemas/DirectoryMember" } }
+                  agents: { type: array, items: { $ref: "#/components/schemas/DirectoryAgent" } }
+        "403": { description: Not a credential that may ask }
+        "404": { description: Not a member of this organisation }
+        "503": { description: iam did not answer }
 
   /orgs/{ref}/agents:
     parameters:
@@ -1078,9 +1108,37 @@ components:
       required: [ref, result]
       properties:
         ref: { type: string, description: As asked }
-        result: { type: string, enum: [member, ambiguous, none] }
+        result: { type: string, enum: [member, agent, ambiguous, unborn, none] }
         member: { $ref: "#/components/schemas/ResolvedMember" }
-        candidates: { type: array, items: { $ref: "#/components/schemas/ResolvedMember" } }
+        agent: { $ref: "#/components/schemas/DirectoryAgent" }
+        unborn:
+          type: object
+          properties:
+            name: { type: string }
+            owner_id: { type: string }
+            actor: { type: string, description: The actor it will have once it exists }
+        candidates:
+          type: array
+          items: { oneOf: [{ $ref: "#/components/schemas/ResolvedMember" }, { $ref: "#/components/schemas/DirectoryAgent" }] }
+    DirectoryMember:
+      type: object
+      required: [user_id, role]
+      properties:
+        user_id: { type: string }
+        role: { $ref: "#/components/schemas/Role" }
+        email: { type: string }
+        name: { type: string }
+        handle: { type: string }
+    DirectoryAgent:
+      type: object
+      required: [agent_id, name, actor, owner_id, kind, standing]
+      properties:
+        agent_id: { type: string }
+        name: { type: string }
+        actor: { type: string }
+        owner_id: { type: string }
+        kind: { type: string, enum: [role, client] }
+        standing: { type: string, enum: [none, seen, pending, approved, suspended] }
     ResolvedMember:
       type: object
       required: [user_id, role]

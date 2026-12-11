@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { auditOf, requireAuth } from '../lib/auth.js'
 import { actingPerson } from '../lib/acting.js'
 import { StoreError, type Store } from '../store.js'
+import { refuseServiceCall } from '../lib/service-callers.js'
 import type { Role, ScopeRow } from '@baseworks/org'
 
 const slug = z.string().min(1).regex(/^[a-z0-9-]+$/)
@@ -52,6 +53,9 @@ export function scopesRouter(store: Store) {
    */
   app.get('/orgs/:orgRef/scopes/:ref', async (c) => {
     const auth = c.get('auth')
+    // Which services (ADR 0013 D6): the flect broker; others logged, refused under enforcement.
+    const refused = refuseServiceCall(c, 'scope.read')
+    if (refused) return refused
     const orgId =
       auth.token_type === 'service'
         ? (await store.orgRowByRef(c.req.param('orgRef')))?.id

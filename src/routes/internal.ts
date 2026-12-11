@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { Role } from '@baseworks/org/events'
 import { auditOf, requireAuth } from '../lib/auth.js'
 import { StoreError, type Store } from '../store.js'
+import { refuseServiceCall } from '../lib/service-callers.js'
 
 function fail(err: unknown): never {
   if (err instanceof StoreError) throw err
@@ -76,6 +77,9 @@ export function internalRouter(store: Store) {
   app.get('/all-orgs', async (c) => {
     const auth = c.get('auth')
     if (auth.token_type !== 'service') return c.json({ error: 'forbidden' }, 403)
+    // Which services (ADR 0013 D6, lib/service-callers.ts): logged when not named, refused under enforcement.
+    const refused = refuseServiceCall(c, 'org.list_all')
+    if (refused) return refused
     return c.json({ orgs: await store.listAllOrgs() })
   })
 

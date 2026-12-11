@@ -12,6 +12,7 @@ import { callerEmail, EmailUnavailable, StoreNotFound } from '../lib/caller-emai
 import { profilesFor } from '../lib/identity.js'
 import { actOf } from '../lib/act.js'
 import { agentsOfUsers, type IamAgent } from '../lib/iam-agents.js'
+import { refuseServiceCall } from '../lib/service-callers.js'
 
 const slug = z.string().min(1).regex(/^[a-z0-9-]+$/)
 
@@ -94,6 +95,10 @@ export function orgsRouter(store: Store) {
     if (auth.token_type !== 'service') {
       const role = await store.roleOf(row.id, auth.user_id)
       if (!role) return c.json({ error: 'not_found' }, 404)
+    } else {
+      // Which services (ADR 0013 D6): none is named today; logged, refused under enforcement.
+      const refused = refuseServiceCall(c, 'org.read', row.id)
+      if (refused) return refused
     }
 
     const org = await store.getOrg(c.req.param('ref'))

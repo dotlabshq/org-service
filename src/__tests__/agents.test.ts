@@ -17,9 +17,8 @@
 import { createServer, type Server } from 'node:http'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { FoldBase } from '@baseworks/foldbase'
-import { signHs256Jwt } from '@baseworks/auth/jwt'
 import { resetAuthExchange } from '@baseworks/auth/hono'
-import { JWT_SECRET, bootTestFoldBase, makeServiceToken, makeTestApp, type TestFoldBase } from './setup.js'
+import { realm, bootTestFoldBase, makeServiceToken, makeTestApp, type TestFoldBase } from './setup.js'
 import { agent, humanToken, json, legacyAssistant, machine, service, session, type App } from './kit.js'
 import { Hono } from 'hono'
 import { requireAuth } from '@baseworks/auth/hono'
@@ -326,10 +325,10 @@ describe('act: the connection behind a role agent is checked too', () => {
   })
 
   it('through a real token: act.sub keys the connection\'s standing, and suspending it stops the call', async () => {
-    const token = signHs256Jwt({
+    const token = realm.sign({
       sub: 'ag-software', type: 'assistant', kind: 'agent', via: 'oauth', actor: 'agent:software@u-member', on_behalf_of: 'user:u-member',
       credential_id: 'grant_1', act: { sub: 'ag-claude-code', actor: 'agent:claude-code@u-member' },
-    } as never, JWT_SECRET, 3600)
+    }, 3600)
     expect((await perms(token)).role).toBe('member')
     const seen = await ofType('AgentSeen')
     expect(seen.map((e) => e.payload.agent_id).sort()).toEqual(['ag-claude-code', 'ag-software'])
@@ -612,7 +611,7 @@ describe('the member list under a bwt_ token', () => {
   beforeAll(async () => {
     authz = createServer((_req, res) => {
       res.setHeader('content-type', 'application/json')
-      res.end(JSON.stringify({ token: signHs256Jwt(minted as never, JWT_SECRET, 300), token_type: 'bearer', expires_in: 300 }))
+      res.end(JSON.stringify({ token: realm.sign(minted, 300), token_type: 'bearer', expires_in: 300 }))
     })
     await new Promise<void>((r) => authz.listen(0, r))
     iam = createServer((req, res) => {

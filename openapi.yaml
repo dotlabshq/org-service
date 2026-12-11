@@ -28,6 +28,21 @@ info:
     name the person it serves and describe the credential they presented, or
     ask about an organization's key, or about itself.
 
+    **Service callers** (workspace ADR 0013 D6). The routes any service could
+    call as itself name the services that may: `/all-orgs` (`product`),
+    `/orgs/{org}/scopes/{ref}` (`flect`), `/authz/role` (`integrations`,
+    `integrations-vault`, `product`), `/authz/permissions` (`webhooks`);
+    `/orgs/{ref}`, `/authz/check` and `/apps` name none. `product` is the
+    realm's product backend, a role a realm maps to its client ids with
+    `SERVICE_CALLERS=product:<client id>`, never a product's name. A call they
+    do not name is allowed and logged in 0.18; with
+    `ENFORCE_SERVICE_ACTIONS=1` it is refused `403 { error: forbidden, reason:
+    service_not_allowed, permission }`. `/apps/register` keeps its own rule.
+
+    **Starting.** Until its projections are registered with foldbase every
+    route except `/healthz`, `/readyz` and discovery answers `503 { error:
+    not_ready }` with `Retry-After`.
+
     **Who is asking is read from the token** (workspace ADR 0004), never from
     the body. A person who signed in holds a session. A person's API token holds
     a token, limited to its `access`. An **agent** is its person's standing and
@@ -86,10 +101,19 @@ paths:
   /healthz:
     get:
       tags: [discovery]
-      summary: Liveness
+      summary: Liveness, and whether it is ready yet
       security: []
       responses:
-        "200": { description: ok }
+        "200": { description: "`{ ok: true, service, ready }`: always while the process runs" }
+
+  /readyz:
+    get:
+      tags: [discovery]
+      summary: Readiness
+      security: []
+      responses:
+        "200": { description: "`{ ready: true, service }`" }
+        "503": { description: "`{ error: not_ready, ready: false, service, message }` with `Retry-After`: the projections are not registered with foldbase yet" }
 
   /.well-known/service:
     get:

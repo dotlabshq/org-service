@@ -1,4 +1,4 @@
-import { serviceToken, type ServiceTokenSource } from '@baseworks/auth/service-token'
+import { ownIdentity } from './own-identity.js'
 
 /**
  * The agents of some people, and their handles, from iam (`POST /_/agents/of-users`,
@@ -6,9 +6,14 @@ import { serviceToken, type ServiceTokenSource } from '@baseworks/auth/service-t
  * adds its standing. It is a service-to-service route, so org asks as itself:
  *
  *   IAM_SERVICE_URL          iam's API base (as for names)
- *   AUTH_URL                 auth-service's API, where org gets its own service token
- *   ORG_AUTH_CLIENT_ID       default `org-service`
- *   ORG_AUTH_CLIENT_SECRET   its secret (an entry of AUTH_SERVICE_CLIENTS); without it this is unavailable
+ *
+ * and org's own identity (`lib/own-identity.ts`: `AUTH_URL`, `ORG_AUTH_CLIENT_ID`,
+ * `SERVICE_PRIVATE_KEY` or `ORG_AUTH_CLIENT_SECRET`); without one this is unavailable.
+ *
+ * It stays a call as org-service, not as the person (ADR 0013 D6 would move it to
+ * the person's token): iam's `/_/agents/of-users` answers services named in
+ * `IAM_AGENT_LOOKUP_CALLERS` only, and the person's own `GET /api/agents` lists
+ * their own agents, not a colleague's. iam names org-service as this route's caller.
  */
 export interface IamAgent {
   id: string
@@ -29,22 +34,15 @@ export interface AgentsOfUsers {
   removed: Array<{ owner_id: string; name: string }>
 }
 
-let source: { key: string; token: ServiceTokenSource } | undefined
-
-function tokenFor(env: NodeJS.ProcessEnv): ServiceTokenSource | undefined {
-  const auth_url = env['AUTH_URL']
-  const client_secret = env['ORG_AUTH_CLIENT_SECRET']
-  const client_id = env['ORG_AUTH_CLIENT_ID'] ?? 'org-service'
-  if (!auth_url || !client_secret) return undefined
-  const key = `${auth_url}\u0000${client_id}\u0000${client_secret}`
-  if (source?.key !== key) source = { key, token: serviceToken({ auth_url, client_id, client_secret }) }
-  return source.token
-}
-
 /** Null when iam cannot say (not configured, refused, down): the caller decides what that means. Never throws. */
 export async function agentsOfUsers(userIds: string[], env: NodeJS.ProcessEnv = process.env): Promise<AgentsOfUsers | null> {
   const base = env['IAM_SERVICE_URL']
-  const token = tokenFor(env)
+  let token: (() => Promise<string>) | null
+  try { token = ownIdentity(env) } catch (err) {
+    // A key without AUTH_ISSUER: said, and the list goes without agents, as when iam cannot say.
+    console.error(`[org] no service identity for iam's /_/agents/of-users: ${(err as Error).message}`)
+    return null
+  }
   if (!base || !token) return null
   if (userIds.length === 0) return { agents: [], handles: {}, removed: [] }
   try {

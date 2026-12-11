@@ -3,8 +3,22 @@ name  = "org-service"
 image = "ghcr.io/dotlabshq/org-service:0.4.0"
 
 # org-service backs onto its own private foldbase sibling (ADR 0001) — no direct
-# DB. The sibling URL + service token are injected by the platform; the tenant
-# is pinned to 'platform' because org ids are read-model keys, not tenants.
+# DB. The sibling URL is injected by the platform; the tenant is pinned to
+# 'platform' because org ids are read-model keys, not tenants.
+#
+# Its foldbase token (0.18, workspace ADR 0013): from auth-service for audience
+# `foldbase` (auth: AUTH_SERVICE_AUDIENCES=foldbase=…,org-service), with org's
+# own credential: AUTH_URL + ORG_AUTH_CLIENT_SECRET (client ORG_AUTH_CLIENT_ID,
+# default org-service), or SERVICE_PRIVATE_KEY (+ AUTH_ISSUER). The same
+# credential asks iam for members' agents. FOLDBASE_TOKEN still works and is
+# deprecated (removed in 1.0). JWT_SECRET is not read.
+#
+# Service callers (ADR 0013 D6): SERVICE_CALLERS maps names to client ids
+# (`flect:flect-api,product:quillpath-api`); ENFORCE_SERVICE_ACTIONS=1 refuses
+# a service the list does not name (unset: allowed and logged).
+#
+# Health: /healthz is liveness (200, with `ready`); /readyz is readiness (503
+# until the projections are registered with foldbase).
 [env]
 FOLDBASE_TENANT = "platform"
-# FOLDBASE_SERVICE_URL, FOLDBASE_TOKEN — injected at deploy.
+# FOLDBASE_SERVICE_URL — injected at deploy.

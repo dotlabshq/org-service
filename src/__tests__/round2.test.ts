@@ -4,9 +4,9 @@
  * token, never an API token, goes on to iam; one request is one exchange.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { signHs256Jwt, parseJwtPayload } from '@baseworks/auth/jwt'
+import { parseJwtPayload } from '@baseworks/auth/jwt'
 import { resetAuthExchange } from '@baseworks/auth/hono'
-import { bootTestFoldBase, JWT_SECRET, makeTestApp, type TestFoldBase } from './setup.js'
+import { bootTestFoldBase, makeTestApp, realm, type TestFoldBase } from './setup.js'
 import { agent, humanToken, json, makeWorld, service, session, type App, type World } from './kit.js'
 
 let fb: TestFoldBase
@@ -56,7 +56,6 @@ describe('the role cache, ON, holds the person\'s role and nothing about the cre
 
 describe('what org-service passes on to iam', () => {
   it('the realm token, never the API token; and one request is one exchange', async () => {
-    process.env['JWT_SECRET'] = JWT_SECRET
     process.env['AUTH_URL'] = 'http://auth.test/api'
     process.env['AUTH_EXCHANGE_CACHE'] = 'off'
     process.env['IAM_SERVICE_URL'] = 'http://iam.test'
@@ -70,7 +69,7 @@ describe('what org-service passes on to iam', () => {
       const u = String(url)
       if (u === 'http://auth.test/api/exchange-key') {
         exchanges.push(JSON.parse(String(init?.body)).token)
-        return new Response(JSON.stringify({ token: signHs256Jwt({ sub: w.u.owner, type: 'assistant', kind: 'human', via: 'token', actor: `user:${w.u.owner}`, credential_id: 'tok', access: ['read'] } as never, JWT_SECRET, 300), token_type: 'bearer', expires_in: 300 }), { status: 200 })
+        return new Response(JSON.stringify({ token: realm.sign({ sub: w.u.owner, type: 'assistant', kind: 'human', via: 'token', actor: `user:${w.u.owner}`, credential_id: 'tok', access: ['read'] }, 300), token_type: 'bearer', expires_in: 300 }), { status: 200 })
       }
       if (u.startsWith('http://iam.test')) {
         toIam.push(String((init?.headers as Record<string, string>)['authorization']))

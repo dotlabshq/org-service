@@ -5,14 +5,13 @@
  * "Sent by <org>". Only a signed-in session sees or acts on them.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { signHs256Jwt } from '@baseworks/auth/jwt'
-import { JWT_SECRET, bootTestFoldBase, makeTestApp, makeToken, type TestFoldBase } from './setup.js'
+import { realm, bootTestFoldBase, makeTestApp, makeToken, type TestFoldBase } from './setup.js'
 
 type App = Awaited<ReturnType<typeof makeTestApp>>
 let fb: TestFoldBase
 let app: App
 const ADA = makeToken('user-ada', 'ada@example.test')
-const sign = (claims: Record<string, unknown>) => signHs256Jwt(claims as never, JWT_SECRET, 3600)
+const sign = (claims: Record<string, unknown>) => realm.sign(claims, 3600)
 const saved = { ...process.env }
 
 beforeAll(async () => { fb = await bootTestFoldBase() }, 30_000)

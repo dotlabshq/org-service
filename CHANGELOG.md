@@ -2,6 +2,18 @@
 
 Releases before 0.17.2 are described in the README and the git history.
 
+## 0.18.0
+
+Workspace ADR 0013 step 3, stage 1: the foldbase token from auth, org's own identity by key pair or secret, service callers named per route. Nothing a running realm does stops working.
+
+- **Identity.** org's own tokens come from `serviceIdentity()` (`@baseworks/auth/service-token`, `src/lib/own-identity.ts`): `SERVICE_PRIVATE_KEY` (a key pair, method B) when set, else `ORG_AUTH_CLIENT_SECRET` (client `ORG_AUTH_CLIENT_ID`, default `org-service`), one per process. iam's `/_/agents/of-users` is asked with it, as before. `JWT_SECRET` is read nowhere (it had already stopped verifying anything with `@baseworks/auth` 3.0).
+- **foldbase token.** `FOLDBASE_TOKEN` still works, with one deprecation line at boot (removed in 1.0). Without it the token comes from auth for audience `foldbase` (auth: `AUTH_SERVICE_AUDIENCES=foldbase=…,org-service`). The tenant is unchanged (`FOLDBASE_TENANT`, `platform`).
+- **Boot.** The projections are registered in the background with retries (1 s doubling to 30 s): the process no longer exits when foldbase or auth is not up. Until registered every route except discovery answers `503 not_ready` with `Retry-After`; `/healthz` stays 200 and says `ready`; `/readyz` is new. auth's `/service-token` reads only configuration, so org's boot waits on nothing that waits on org.
+- **Service callers (ADR 0013 D6).** The routes that let any service through check the caller against `ORG_SERVICE_ACTIONS`: `org.list_all` (`/_/all-orgs`: `product`), `org.read` (`GET /orgs/:ref`: none), `scope.read` (`flect`), `authz.role` (`integrations`, `integrations-vault`, `product`), `authz.check` (none), `authz.permissions` (`webhooks`), `app.read` (none). Stage 1: an unnamed caller is allowed and logged (`service_call_not_listed`); `ENFORCE_SERVICE_ACTIONS=1` refuses it (403 `service_not_allowed`). `SERVICE_CALLERS=<name>:<client id>` maps names and the role `product`. `mayRegisterApp` / `ORG_APP_REGISTRARS`, `ORG_ACCOUNT_CALLERS`, `ORG_MEMBERSHIP_WRITERS` and the policy `verdict` on `services` are unchanged.
+- The members-directory call to iam for agents stays org's own call (D6 would move it to the person's token): iam lists a person's agents only to that person.
+- Tests sign ES256 realm tokens through `@baseworks/auth/testing`.
+- Needs: `@baseworks/auth` 3.0. Only without `FOLDBASE_TOKEN`: auth-service ≥ 2.9 with the `foldbase` audience for org-service, and foldbase 0.6.0 with JWKS. Only with `SERVICE_PRIVATE_KEY`: auth-service 2.10.
+
 ## 0.17.2
 
 - Security: hono 4.13.24, @hono/node-server 1.19.19; advisories GHSA-h7mg-cq63-vhpq (RegExpRouter skips wildcard middleware), GHSA-4m76-xfj5-7975 (`mount()` bypass), GHSA-46wx-v44x-9hh2, GHSA-4h7h-rv7c-7m2v, GHSA-hxh3-vqpv-xpqv, GHSA-5r4p-p66f-jhc7, GHSA-3gg2-335m-rxc6 (hono); GHSA-jpvv-r467-5p4w (@hono/node-server, backslash as a path separator). No API change; a request whose path holds a raw backslash is now answered 400.

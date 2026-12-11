@@ -2,13 +2,12 @@
  * What the 0.13 tests share: a token for each kind of principal, as auth-service
  * and iam mint them, and an organization with a member of every role.
  */
-import { signHs256Jwt } from '@baseworks/auth/jwt'
-import { JWT_SECRET, USER_ID, makeServiceToken, makeToken, type makeTestApp } from './setup.js'
+import { USER_ID, realm, makeServiceToken, makeToken, type makeTestApp } from './setup.js'
 
 export type App = Awaited<ReturnType<typeof makeTestApp>>
 export type Access = Array<'read' | 'write'>
 
-const sign = (claims: Record<string, unknown>) => signHs256Jwt(claims as never, JWT_SECRET, 3600)
+const sign = (claims: Record<string, unknown>) => realm.sign(claims, 3600)
 const some = <T extends object>(o: T) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined))
 
 export const session = (userId: string) => makeToken(userId)

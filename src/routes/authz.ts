@@ -5,6 +5,7 @@ import { auditOf, requireAuth } from '../lib/auth.js'
 import { Role } from '@baseworks/org/events'
 import { personOf, type Principal as AuthPrincipal } from '@baseworks/auth/principal'
 import { actOf } from '../lib/act.js'
+import { refuseServiceCall } from '../lib/service-callers.js'
 import { StoreError, agentOf, type Actor, type Principal, type Store } from '../store.js'
 
 function fail(err: unknown): never {
@@ -114,8 +115,10 @@ export function authzRouter(store: Store) {
     if (!scopeId) return c.json({ error: 'scope required' }, 400)
     const auth = c.get('auth')
     const named = c.req.query('user')
-    // A service asks about whom it names, or about itself (as ever).
+    // A service asks about whom it names, or about itself (as ever), if it may ask at all (ADR 0013 D6).
     if (auth.token_type === 'service') {
+      const refused = refuseServiceCall(c, 'authz.role')
+      if (refused) return refused
       return c.json(await store.effectiveRole(named || auth.user_id, scopeId).catch(fail))
     }
     const p = auth.principal
@@ -155,6 +158,8 @@ export function authzRouter(store: Store) {
     ),
     async (c) => {
       const input = c.req.valid('json')
+      const refused = refuseServiceCall(c, 'authz.check')
+      if (refused) return refused
       const who = principal(c.get('auth'), input)
       if ('refused' in who) return c.json({ error: who.status === 403 ? 'forbidden' : 'bad_request', message: who.refused }, who.status)
       const { result, org_id } = await store.decide({ app: input.app, action: input.action, scope_id: input.scope_id, principal: who, audit: (org_id) => auditOf(c, { org_id }) }).catch(fail)
@@ -182,6 +187,8 @@ export function authzRouter(store: Store) {
     ),
     async (c) => {
       const input = c.req.valid('json')
+      const refused = refuseServiceCall(c, 'authz.permissions')
+      if (refused) return refused
       const who = principal(c.get('auth'), input)
       if ('refused' in who) return c.json({ error: who.status === 403 ? 'forbidden' : 'bad_request', message: who.refused }, who.status)
       const res = await store.permissions({ app: input.app, scope_id: input.scope_id, principal: who, audit: (org_id) => auditOf(c, { org_id }) }).catch(fail)

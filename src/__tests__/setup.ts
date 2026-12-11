@@ -2,7 +2,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { FoldBase } from '@baseworks/foldbase'
-import { signHs256Jwt } from '@baseworks/auth/jwt'
+import { testRealm } from '@baseworks/auth/testing'
 // The foldbase conformance harness boots the Go binary as a private sibling.
 // @ts-expect-error — plain ESM helper, no types
 import { bootServer, signJwt } from '../../../foldbase/conformance/harness.mjs'
@@ -10,10 +10,18 @@ import { createApp, registerDefinitions } from '../app.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const FB_SECRET = 'org-service-foldbase-secret-32-chars!'
-export const JWT_SECRET = 'test-secret-32-chars-long-enough!'
+/**
+ * The realm the tests' tokens come from: an ES256 key and its JWKS on a local
+ * port (`@baseworks/auth/testing`). The service verifies through
+ * `AUTH_JWKS_URI` only, as in a real realm (ADR 0013; no shared secret).
+ * foldbase below still runs on its own HS256 secret: that is foldbase's
+ * standalone mode, kept for unit suites.
+ */
+export const realm = await testRealm()
 export const USER_ID = 'user-test-001'
 
-process.env['JWT_SECRET'] = JWT_SECRET
+process.env['AUTH_JWKS_URI'] = realm.jwks_uri
+delete process.env['JWT_SECRET']
 
 export interface TestFoldBase {
   base: string
@@ -35,12 +43,12 @@ export async function bootTestFoldBase(): Promise<TestFoldBase> {
 export function makeToken(userId = USER_ID, email?: string): string {
   // An email claim is optional: a realm may or may not put one in its tokens,
   // and the invitee-facing endpoints must work either way.
-  return signHs256Jwt({ sub: userId, type: 'human', ...(email ? { email } : {}) }, JWT_SECRET, 3600)
+  return realm.sign({ sub: userId, type: 'human', ...(email ? { email } : {}) }, 3600)
 }
 
 /** Servis token'ı — kullanıcı yüzeyi olmayan uçlar için (ör. /v1/all-orgs). */
 export function makeServiceToken(name = 'svc'): string {
-  return signHs256Jwt({ sub: name, type: 'service' }, JWT_SECRET, 3600)
+  return realm.sign({ sub: name, type: 'service' }, 3600)
 }
 
 /**

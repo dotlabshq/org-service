@@ -192,5 +192,9 @@ pnpm --filter @baseworks/sdk test           # 20 — resolution ladder + kv
 
 ## Deploy
 
-Inject `FOLDBASE_SERVICE_URL` + `FOLDBASE_TOKEN` (+ `BASEWORKS_GATEWAY` if used).
-`FOLDBASE_TENANT=platform` is set in `flect.toml`. No DB binding.
+Inject `FOLDBASE_SERVICE_URL` (+ `BASEWORKS_GATEWAY` if used), and either org's
+credential at auth (`AUTH_URL` + `ORG_AUTH_CLIENT_SECRET` or `SERVICE_PRIVATE_KEY`)
+or the deprecated `FOLDBASE_TOKEN` (0.18, workspace ADR 0013).
+`FOLDBASE_TENANT=platform` is set in `flect.toml`. No DB binding. Probe `/readyz`
+for readiness; `/healthz` is liveness. Service callers of the routes that took
+any service are named in `src/lib/service-callers.ts`.

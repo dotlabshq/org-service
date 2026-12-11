@@ -224,12 +224,44 @@ route and dropped before the store (it read `isDefault`); it now takes effect.
 |---|---|
 | `AUTH_JWKS_URI` | Realm key set, for verifying tokens |
 | `AUTH_ISSUER` · `AUTH_AUDIENCE` | Expected `iss` / `aud`. Set both in production |
-| `JWT_SECRET` | Legacy HS256, accepted while set. Remove once the realm is on ES256 |
+| `JWT_SECRET` | **Not read** (0.18, workspace ADR 0013) |
+| `AUTH_URL` · `ORG_AUTH_CLIENT_ID` · `ORG_AUTH_CLIENT_SECRET` | auth-service's API and org's client there (default `org-service`): org's own tokens, for foldbase and iam's `/_/agents/of-users` |
+| `SERVICE_PRIVATE_KEY` | org's key pair (EC P-256, PKCS#8 PEM or base64); with it the secret is not used. Needs `AUTH_ISSUER` |
+| `SERVICE_CALLERS` | `<name>:<client id>,…`: which client ids a name (or the role `product`) covers, for the table below |
+| `ENFORCE_SERVICE_ACTIONS` | `1`: refuse a service call `ORG_SERVICE_ACTIONS` does not name. Unset: allow and log |
 | `ORG_MEMBERSHIP_WRITERS` | `svc-a,svc-b` — services that may write memberships. Empty means none |
 | `ORG_APP_REGISTRARS` | `app:identity,app:identity` — the service identity allowed to register an app when it differs from the app's name |
 | `ORG_ROLE_CACHE_SECONDS` | How long a role is remembered; default `10`, `0` turns it off |
 | `ORG_ALLOW_SLUG_CHANGE` | `true` lets slugs be renamed. Only for a realm where nothing derives names from them |
-| `FOLDBASE_*` | Event store connection |
+| `FOLDBASE_*` | Event store connection. `FOLDBASE_TOKEN` is **deprecated** (0.18; removed in 1.0): used when set, with one line at boot; without it the token comes from auth for audience `foldbase` |
+
+### Service tokens: who may call what as itself (ADR 0013 D6)
+
+Routes that name their callers keep their own rule, unchanged: `/_/apps/register`
+(`mayRegisterApp`: the app itself, or `ORG_APP_REGISTRARS`), the account routes
+(`ORG_ACCOUNT_CALLERS`, iam), member writes (`ORG_MEMBERSHIP_WRITERS`), and what an
+app's policy grants a service asking about itself (`services` in the manifest).
+The routes that let **any** service through are checked against
+`ORG_SERVICE_ACTIONS` (`src/lib/service-callers.ts`):
+
+| Route | Action | Named callers |
+|---|---|---|
+| `GET /_/all-orgs` | `org.list_all` | `product` (clave's id migration) |
+| `GET /orgs/:ref` | `org.read` | none |
+| `GET /orgs/:org/scopes/:ref` | `scope.read` | `flect` (the broker, client `flect-api`) |
+| `GET /authz/role` | `authz.role` | `integrations`, `integrations-vault`, `product` (quillpath's api, clave) |
+| `POST /authz/check` | `authz.check` | none |
+| `POST /authz/permissions` | `authz.permissions` | `webhooks` (what a read key may do) |
+| `GET /apps`, `/apps/:name/policies` | `app.read` | none |
+
+`product` is a role, not a name: the realm's product backend. It matches only
+the client ids the realm maps to it, `SERVICE_CALLERS=product:quillpath-api`
+(several: repeat the entry), never a client called `product`. A name also
+matches itself with `-service` added; another client id is mapped the same way
+(`SERVICE_CALLERS=flect:flect-api`). In 0.18 a call the table does not name is
+allowed and logged as one JSON line (`event: service_call_not_listed`);
+`ENFORCE_SERVICE_ACTIONS=1` refuses it with `403 { error: forbidden, reason:
+service_not_allowed }`. A person is never checked here.
 
 ## Endpoints
 
@@ -252,7 +284,9 @@ What is **not** under `/api`, on purpose:
   `POST /_/apps/register`, `GET /_/all-orgs`. No gateway rule ever maps
   anything to `/_`, so they cannot be reached from outside. The network is not
   the whole defence, so each also checks who is calling ([below](#apps-actions-and-who-may-do-what)).
-- `GET /healthz` — at the root, for the platform.
+- `GET /healthz` — at the root, for the platform: liveness, always 200 while running, `{ ok, service, ready }`.
+- `GET /readyz` — at the root: readiness, 503 `not_ready` (with `Retry-After`) until the projections are registered with
+  foldbase. Until then every other route but discovery answers the same 503.
 - Pages — under `/ui`, published at `/org` ([below](#pages)).
 
 **Still served, and going away:** the same API at the root (`/orgs`,
@@ -518,7 +552,9 @@ never does.
 
 The agents and handles come from iam (`POST /_/agents/of-users`, iam 0.12.1), asked as org-service itself, so org needs a
 service token (iam admits it through `IAM_AGENT_LOOKUP_CALLERS`, default `org-service`, so `ORG_AUTH_CLIENT_ID` must stay that name): `ORG_AUTH_CLIENT_SECRET` (an entry of auth's `AUTH_SERVICE_CLIENTS` for `ORG_AUTH_CLIENT_ID`, default
-`org-service`) and `AUTH_URL`, besides `IAM_SERVICE_URL`. A name its owner removed answers `none` with `reason: "agent_removed"` (iam lists them in `removed`; a bare name ignores them). Without the env, or with iam silent, the directory and any resolve
+`org-service`) or `SERVICE_PRIVATE_KEY` (0.18), and `AUTH_URL`, besides `IAM_SERVICE_URL`. It stays org's own call rather
+than the person's (ADR 0013 D6 would move it): iam lists a person's agents only to that person, so the person's token cannot
+list a colleague's. A name its owner removed answers `none` with `reason: "agent_removed"` (iam lists them in `removed`; a bare name ignores them). Without the env, or with iam silent, the directory and any resolve
 that must look at agents answer `503 identity_unavailable`, never an empty answer.
 
 ### The member list under a `bwt_` token

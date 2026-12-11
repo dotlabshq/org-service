@@ -9,6 +9,7 @@ import { internalRouter } from './routes/internal.js'
 import { pagesRouter } from './routes/pages.js'
 import { createRoleCache, withRoleCache } from './lib/role-cache.js'
 import { StoreError, createStore } from './store.js'
+import { alwaysReady, type Readiness } from './lib/ready.js'
 import { serviceManifest } from '@baseworks/core/service'
 import { readFileSync } from 'node:fs'
 
@@ -40,13 +41,26 @@ const onError = (err: Error, c: Context) => {
   return c.json({ error: 'internal', message: 'Internal server error' }, 500)
 }
 
+/** Answer before the projections are registered: liveness, readiness, discovery, the contract. */
+const UNGATED = new Set(['/healthz', '/readyz', '/.well-known/service', '/openapi.yaml', '/api/.well-known/service', '/api/openapi.yaml'])
+
 /** Build the org-service Hono app over a foldbase client. */
-export function createApp(fb: FoldBase): Hono {
+export function createApp(fb: FoldBase, opts: { ready?: Readiness } = {}): Hono {
   // Roles are remembered for a few seconds; every membership write forgets them.
   const store = withRoleCache(createStore(fb), createRoleCache())
+  // Without one, the caller registered the projections before building the app.
+  const ready = opts.ready ?? alwaysReady('org-service')
   const app = new Hono()
 
-  app.get('/healthz', (c) => c.json({ ok: true, service: 'org-service' }))
+  // Liveness: 200 while the process runs, and whether it is ready yet. Readiness: /readyz, 503 until ready.
+  app.get('/healthz', (c) => c.json({ ok: true, service: 'org-service', ready: ready.ready }))
+  app.get('/readyz', (c) => ready.readyz(c))
+
+  // Every other route reads or writes foldbase (the pages through the API): until
+  // the projections are registered, 503 not_ready with Retry-After, never a 500.
+  // Discovery and the contract are not gated: they say what this is, not what it holds.
+  const gate = ready.gate()
+  app.use('*', async (c, next) => (UNGATED.has(c.req.path) ? next() : gate(c, next)))
 
   // Three mounts (workspace ADR 0003):
   //

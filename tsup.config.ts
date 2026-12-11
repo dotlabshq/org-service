@@ -8,6 +8,10 @@ export default defineConfig({
   noExternal: [
     '@baseworks/auth',
     '@baseworks/core',
+    // dependencies, bundled too, so the standalone image runs dist/ with no node_modules for them
+    '@baseworks/foldbase',
+    '@baseworks/org',
+    '@baseworks/sdk',
     '@baseworks/organization',
     '@dotlabshq/flect-sdk',
     '@hono/node-server',

@@ -1,9 +1,9 @@
-node_modules
-dist
-.env*
-*.log
-.gitignore
-.dockerignore
-justfile
-README.md
-drizzle.config.ts
+# Read by the standalone Dockerfile (context: this repo). Dockerfile.workspace
+# has its own Dockerfile.workspace.dockerignore (context: the monorepo root).
+**/node_modules
+**/dist
+**/.env*
+!**/.env.example
+.git
+**/*.db
+**/*.db-*

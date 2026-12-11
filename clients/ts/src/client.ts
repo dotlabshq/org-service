@@ -59,6 +59,8 @@ export type {
   AppManifest,
   EffectiveRole,
   CheckResult,
+  Credential,
+  PermissionSet,
 } from './types.js'
 
 /** Forwarded end-user identity (X-Auth-*) for a trusted service caller. */

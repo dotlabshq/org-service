@@ -53,7 +53,7 @@ describe('leave-all', () => {
     expect(res.status).toBe(200)
     expect(await json(res)).toEqual({ left: 2, revoked: 2 })
     expect(await role(w.u.admin)).toBe(0)
-    expect((await app.get(`/api/orgs/acme/members`, session(w.u.owner)).then((r) => json<{ members: Array<{ user_id: string }> }>(r))).members.map((m) => m.user_id)).not.toContain(w.u.admin)
+    expect((await Promise.resolve(app.get(`/api/orgs/acme/members`, session(w.u.owner))).then((r: Response) => json<{ members: Array<{ user_id: string }> }>(r))).members.map((m: { user_id: string }) => m.user_id)).not.toContain(w.u.admin)
 
     const fresh = (await all()).slice(n)
     const removed = fresh.filter((e) => e.type === 'MemberRemoved')

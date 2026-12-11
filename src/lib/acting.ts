@@ -76,7 +76,7 @@ export async function boundOrgId(store: Store, c: Context): Promise<string | und
  * token), never the raw header, so an API token goes no further than the first
  * service.
  */
-export function forwardable(c: Context): string {
+export function forwardable(c: { req: { header: (k: string) => string | undefined } }): string {
   const realm = (c as unknown as { get(k: string): unknown }).get('realm_token')
   return typeof realm === 'string' && realm ? realm : (c.req.header('Authorization') ?? '').replace(/^Bearer\s+/i, '')
 }

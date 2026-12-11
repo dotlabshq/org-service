@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { bootTestFoldBase, makeTestApp, type TestFoldBase } from './setup.js'
 import { json, machine, service, session, type App } from './kit.js'
+import type { WhereNode } from '@baseworks/foldbase'
 
 let fb: TestFoldBase
 let app: App
@@ -27,7 +28,7 @@ async function append(streamType: string, stream: string, version: number, type:
   await app.raw().append(stream, version, [{ type, streamId: stream, actor: 'test', payload }], { streamType })
 }
 const row = async (table: string, id: string) => (await app.raw().query<Row>(table, { where: { id: { eq: id } } })).rows[0] ?? null
-const rows = async (table: string, where: Record<string, unknown> = {}) => (await app.raw().query<Row>(table, { where })).rows
+const rows = async (table: string, where: WhereNode = {} as WhereNode) => (await app.raw().query<Row>(table, { where })).rows
 
 describe('every event type folds the same in either spelling', () => {
   it('OrgCreated / OrgUpdated / OrgArchived: short_id / shortId', async () => {

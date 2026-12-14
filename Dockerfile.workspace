@@ -58,8 +58,8 @@ CMD ["./projects/org-service/node_modules/.bin/tsx", "projects/org-service/src/i
 
 # Where a realm's gateway publishes this service (workspace ADR 0014): Traefik's docker
 # provider reads these from the container, so a compose file needs no route file. A
-# router with no entry point is on every entry; `internal` is the entry that is not
-# published. A deployment changes a path by setting the same label on the container.
+# deployment changes a path by setting the same label on the container. The internal
+# routes (`/_`) are published nowhere: services reach each other by name.
 LABEL traefik.enable="true" \
       traefik.http.services.bw-org.loadbalancer.server.port="3000" \
       traefik.http.routers.bw-org-pages.rule="PathPrefix(`/org`)" \
@@ -71,10 +71,11 @@ LABEL traefik.enable="true" \
       traefik.http.routers.bw-org-api.service="bw-org" \
       traefik.http.routers.bw-org-api.middlewares="bw-org-api-strip,bw-org-api-to" \
       traefik.http.middlewares.bw-org-api-strip.stripprefix.prefixes="/v1/org" \
-      traefik.http.middlewares.bw-org-api-to.addprefix.prefix="/api" \
-      traefik.http.routers.bw-org-internal.rule="PathPrefix(`/_/org`)" \
-      traefik.http.routers.bw-org-internal.entrypoints="internal" \
-      traefik.http.routers.bw-org-internal.service="bw-org" \
-      traefik.http.routers.bw-org-internal.middlewares="bw-org-internal-strip,bw-org-internal-to" \
-      traefik.http.middlewares.bw-org-internal-strip.stripprefix.prefixes="/_/org" \
-      traefik.http.middlewares.bw-org-internal-to.addprefix.prefix="/_"
+      traefik.http.middlewares.bw-org-api-to.addprefix.prefix="/api"
+
+# The other services of the realm, by name (workspace ADR 0014; Flect RFC-0023): in a
+# compose file and in a Flect scope the service name is the host name. Set one to
+# another address to change it, or to an empty value when the realm has no such service.
+ENV AUTH_SERVICE_URL=http://auth:3000 \
+    IAM_SERVICE_URL=http://iam:3000 \
+    FOLDBASE_SERVICE_URL=http://foldbase:3001

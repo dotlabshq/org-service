@@ -23,7 +23,7 @@
     "@baseworks/cli": "workspace:*",
     "@baseworks/tsconfig": "workspace:*",
     "@hono/node-server": "^1.19.19",
-    "@hono/zod-validator": "^0.4.3",
+    "@hono/zod-validator": "^0.9.1",
     "@types/node": "^22.20.5",
     "commander": "^15.0.0",
     "hono": "^4.13.24",

@@ -2,6 +2,24 @@
 
 Releases before 0.17.2 are described in the README and the git history.
 
+## 0.19.0
+
+Workspace ADR 0014 and Flect RFC-0023: inside a realm a service is reached by its name. A minor: a
+deployment that sets its addresses keeps working unchanged.
+
+**Needs:** `@baseworks/auth` 3.1.0.
+
+- **The image defaults the other services to their names**: `AUTH_SERVICE_URL=http://auth:3000`, `IAM_SERVICE_URL=http://iam:3000`, `FOLDBASE_SERVICE_URL=http://foldbase:3001`. In a compose file
+  and in a Flect scope (RFC-0023) the service name is the host name, so a realm sets no addresses. Any of them
+  can still be set; a value that is present but empty means that service is not there.
+- **auth's settings have defaults** (from `@baseworks/auth` 3.1): `AUTH_URL` is `<AUTH_SERVICE_URL>/api`,
+  `AUTH_JWKS_URI` is under it, `AUTH_ISSUER` is `APP_PUBLIC_URL`. Set `APP_PUBLIC_URL`, or the issuer is not
+  checked (a warning at boot says so).
+- **The image carries its public routes as Traefik labels** (`/org`, `/v1/org`), for a gateway that reads
+  them from Docker. Flect ignores them; `expose` in `flect.toml` is as before.
+
+- Tried locally in containers on 2026-12-14 with no address settings at all.
+
 ## 0.18.0
 
 Workspace ADR 0013 step 3, stage 1: the foldbase token from auth, org's own identity by key pair or secret, service callers named per route. Nothing a running realm does stops working.

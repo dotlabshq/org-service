@@ -37,7 +37,7 @@ let shared: { key: string; tokens: ServiceTokens | null } | undefined
  * variables it reads change (tests change them between cases).
  */
 export function ownIdentity(env: Env = process.env): ServiceTokens | null {
-  const key = ['AUTH_URL', 'AUTH_ISSUER', 'ORG_AUTH_CLIENT_ID', 'ORG_AUTH_CLIENT_SECRET', 'SERVICE_PRIVATE_KEY'].map((k) => env[k] ?? '').join('\u0000')
+  const key = ['AUTH_URL', 'AUTH_ISSUER', 'APP_PUBLIC_URL', 'BASEWORKS_GATEWAY', 'ORG_AUTH_CLIENT_ID', 'ORG_AUTH_CLIENT_SECRET', 'SERVICE_PRIVATE_KEY'].map((k) => env[k] ?? '').join('\u0000')
   if (shared?.key !== key) shared = { key, tokens: orgIdentity(env) }
   return shared.tokens
 }

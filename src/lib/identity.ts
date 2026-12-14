@@ -15,6 +15,8 @@
  * is what the service actually knows.
  */
 
+import { serviceBases } from '@baseworks/auth/gateway'
+
 const TTL_MS = 60_000
 
 type Entry = { profile: Profile | null; at: number }
@@ -45,7 +47,7 @@ export async function profilesFor(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<Map<string, Profile>> {
   const out = new Map<string, Profile>()
-  const base = env['IAM_SERVICE_URL']
+  const base = serviceBases('iam', env)?.api
   if (!base || userIds.length === 0) return out
 
   const now = Date.now()
@@ -61,7 +63,7 @@ export async function profilesFor(
   if (missing.length === 0) return out
 
   try {
-    const res = await fetch(`${base.replace(/\/+$/, '')}/users/resolve`, {
+    const res = await fetch(`${base}/users/resolve`, {
       method: 'POST',
       headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
       body: JSON.stringify({ ids: missing }),

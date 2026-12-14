@@ -1,3 +1,4 @@
+import { serviceBases } from '@baseworks/auth/gateway'
 import { ownIdentity } from './own-identity.js'
 
 /**
@@ -36,7 +37,7 @@ export interface AgentsOfUsers {
 
 /** Null when iam cannot say (not configured, refused, down): the caller decides what that means. Never throws. */
 export async function agentsOfUsers(userIds: string[], env: NodeJS.ProcessEnv = process.env): Promise<AgentsOfUsers | null> {
-  const base = env['IAM_SERVICE_URL']
+  const base = serviceBases('iam', env)?.internal
   let token: (() => Promise<string>) | null
   try { token = ownIdentity(env) } catch (err) {
     // A key without AUTH_ISSUER: said, and the list goes without agents, as when iam cannot say.
@@ -46,7 +47,7 @@ export async function agentsOfUsers(userIds: string[], env: NodeJS.ProcessEnv = 
   if (!base || !token) return null
   if (userIds.length === 0) return { agents: [], handles: {}, removed: [] }
   try {
-    const res = await fetch(`${base.replace(/\/+$/, '')}/_/agents/of-users`, {
+    const res = await fetch(`${base}/agents/of-users`, {
       method: 'POST',
       headers: { authorization: `Bearer ${await token()}`, 'content-type': 'application/json' },
       body: JSON.stringify({ user_ids: [...new Set(userIds)] }),

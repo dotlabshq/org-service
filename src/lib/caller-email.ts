@@ -16,6 +16,8 @@
  * invitations" when the truth is "this service cannot tell".
  */
 
+import { serviceBases } from '@baseworks/auth/gateway'
+
 const TTL_MS = 60_000
 
 type Entry = { email: string | null; at: number }
@@ -42,7 +44,7 @@ export async function callerEmail(
 ): Promise<string> {
   if (auth.email) return auth.email.trim().toLowerCase()
 
-  const base = env['IAM_SERVICE_URL']
+  const base = serviceBases('iam', env)?.api
   if (!base) throw new EmailUnavailable()
 
   const hit = cache.get(auth.user_id)
@@ -54,7 +56,7 @@ export async function callerEmail(
   let email: string | null = null
   try {
     const res = await fetch(
-      `${base.replace(/\/+$/, '')}/users/lookup?id=${encodeURIComponent(auth.user_id)}`,
+      `${base}/users/lookup?id=${encodeURIComponent(auth.user_id)}`,
       { headers: { authorization: `Bearer ${bearer}` }, signal: AbortSignal.timeout(3000) },
     )
     if (res.ok) {

@@ -34,6 +34,8 @@ export interface PageContext {
   /** `?ok=` / `?err=` codes from the redirect after a form. */
   ok?: string
   err?: string
+  /** The product refused this request (402, `lib/admission.ts`): its own sentence, and where to change the plan. Never from the address. */
+  refused?: { message: string; billing_url?: string }
 }
 
 type Org = Organization & { role?: Role }
@@ -120,7 +122,9 @@ const hiddenReturn = (p: PageContext) =>
 function notes(p: PageContext): string {
   const ok = flash(p.t, 'ok', p.ok)
   const err = flash(p.t, 'err', p.err)
-  return `${ok ? `<p class="note" role="status">${ok}</p>` : ''}${err ? `<p class="note err" role="alert">${err}</p>` : ''}`
+  const r = p.refused
+  const refused = r ? `<p class="note err" role="alert">${e(r.message)}${r.billing_url ? ` <a href="${e(r.billing_url)}">${p.t('seePlans')}</a>` : ''}</p>` : ''
+  return `${ok ? `<p class="note" role="status">${ok}</p>` : ''}${err ? `<p class="note err" role="alert">${err}</p>` : ''}${refused}`
 }
 
 const roleName = (p: PageContext, role: Role) => p.t(`role_${role}`)
@@ -244,7 +248,7 @@ ${rows}
 
 // ── /<ref>/invitations ───────────────────────────────────────────────────────
 
-export function invitationsPage(p: PageContext, org: Org, invitations: Invitation[], form: { email?: string } = {}): string {
+export function invitationsPage(p: PageContext, org: Org, invitations: Invitation[], form: { email?: string; role?: Role } = {}): string {
   const { t } = p
   const base = `/${encodeURIComponent(org.slug)}/invitations`
   const rows = invitations.map((inv) => {
@@ -273,7 +277,7 @@ ${toYouRows(p, toYou)}
         <form class="inline" method="POST" action="${e(p.urls.ui(base))}">
           ${hiddenReturn(p)}
           <label class="grow">${t('email')} <input type="email" name="email" value="${e(form.email ?? '')}" placeholder="name@example.com" required></label>
-          <label class="fit">${t('role')} ${roleSelect(p, 'member', '')}</label>
+          <label class="fit">${t('role')} ${roleSelect(p, form.role ?? 'member', '')}</label>
           <button class="btn primary" type="submit">${t('send')}</button>
         </form>
         <p class="quiet">${t('inviteHint')}</p>

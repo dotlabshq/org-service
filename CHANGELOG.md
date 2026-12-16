@@ -2,6 +2,19 @@
 
 Releases before 0.17.2 are described in the README and the git history.
 
+## 0.20.0
+
+A product can refuse a seat (clave's plan limits). A minor: without `ADMISSION_URL` nothing changes.
+
+- **`ADMISSION_URL`, `ADMISSION_AUDIENCE`.** Before an organization is created, somebody is invited or added, or a role
+  changes, org asks the product with its own service token. Only a `402` with `error: "limit_reached"` refuses; its
+  body goes to the caller unchanged. Any other answer, or none within 2 seconds, lets the action through with one log line.
+  The request and its rules are in the README.
+- **The pages show the refusal** (new organization, members, invitations), in English and Turkish, with a link to the
+  plan when `billing_url` is https.
+- To use it: auth needs `AUTH_SERVICE_AUDIENCES=<audience>=org-service`, and org an identity of its own
+  (`SERVICE_PRIVATE_KEY` or `ORG_AUTH_CLIENT_SECRET`).
+
 ## 0.19.0
 
 Workspace ADR 0014 and Flect RFC-0023: inside a realm a service is reached by its name. A minor: a

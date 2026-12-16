@@ -135,6 +135,9 @@ export type Audit = EmitAudit
 /** The audit of the request a decision is made for, once the organization it resolved to is known (an agent's first sight is written with it). */
 export type AuditFor = (org_id: string) => Audit
 
+/** How an invitation's address is kept and compared. */
+export const normaliseEmail = (email: string): string => email.trim().toLowerCase()
+
 export class StoreError extends Error {
   constructor(
     readonly status: number,
@@ -433,7 +436,6 @@ export function createStore(fb: FoldBase) {
   // `ada@example.com` are two invitations for one person, and only one of them
   // is ever findable.
 
-  const normaliseEmail = (email: string): string => email.trim().toLowerCase()
 
   async function listInvitations(orgId: string): Promise<Invitation[]> {
     const res = await q.query<InvitationRow>('org_invitations', {

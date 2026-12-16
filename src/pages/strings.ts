@@ -94,6 +94,7 @@ const STRINGS = {
     err_not_found: 'That no longer exists.',
     err_confirm: 'The address you typed does not match.',
     err_unknown: 'That did not work. Please try again.',
+    limitReached: 'The plan of this organization does not allow this.', seePlans: 'See the plan',
   },
   tr: {
     tabAgents: 'Ajanlar',
@@ -173,6 +174,7 @@ const STRINGS = {
     err_not_found: 'Bu artık yok.',
     err_confirm: 'Yazdığınız adres eşleşmiyor.',
     err_unknown: 'İşlem yapılamadı. Lütfen yeniden deneyin.',
+    limitReached: 'Bu organizasyonun planı buna izin vermiyor.', seePlans: 'Planı gör',
   },
 } satisfies Dictionary<string>
 

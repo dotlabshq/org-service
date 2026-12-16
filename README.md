@@ -233,6 +233,7 @@ route and dropped before the store (it read `isDefault`); it now takes effect.
 | `ORG_APP_REGISTRARS` | `app:identity,app:identity` — the service identity allowed to register an app when it differs from the app's name |
 | `ORG_ROLE_CACHE_SECONDS` | How long a role is remembered; default `10`, `0` turns it off |
 | `ORG_ALLOW_SLUG_CHANGE` | `true` lets slugs be renamed. Only for a realm where nothing derives names from them |
+| `ADMISSION_URL` · `ADMISSION_AUDIENCE` | A product asked before somebody takes a seat, and the audience of the token it is shown ([below](#asking-the-product-before-a-seat-is-taken-0200)). Unset: nobody is asked |
 | `FOLDBASE_*` | Event store connection. `FOLDBASE_TOKEN` is **deprecated** (0.18; removed in 1.0): used when set, with one line at boot; without it the token comes from auth for audience `foldbase` |
 
 ### Service tokens: who may call what as itself (ADR 0013 D6)
@@ -583,6 +584,50 @@ its `ttl_seconds` on top.
 Not built: an organization changing an app's rules for itself, and custom roles
 (clave #164). The rule set is per app, for every organization.
 
+## Asking the product before a seat is taken (0.20.0)
+
+Plan limits belong to the product; invitations are made here, through the API
+and on the pages. With `ADMISSION_URL` set (the product's address, in full), org
+asks it first:
+
+| Before | `action` |
+|---|---|
+| `POST /orgs` | `create_org` |
+| `POST /orgs/:ref/invitations` | `invite` |
+| `POST /orgs/:ref/members` | `add_member`, or `change_role` for somebody who is in already |
+| `PATCH /orgs/:ref/members/:userId` | `change_role` |
+
+```jsonc
+// POST $ADMISSION_URL, Authorization: Bearer <org's service token, aud = ADMISSION_AUDIENCE>
+{
+  "action": "invite",
+  "org_id": "…",                                  // null for create_org
+  "role": "member",                               // the role asked for; "owner" for create_org
+  "from_role": null,                              // the role held already: the member's, or the pending invitation's
+  "actor": { "user_id": "…", "actor": "…" },
+  "owner": { "user_id": "…", "org_ids": ["…"] },  // the owner of longest standing (create_org: the creator), and all they own, oldest first
+  "usage": {                                      // before the change; null for create_org
+    "members":     { "owner": 1, "admin": 0, "member": 2, "viewer": 0 },
+    "invitations": { "owner": 0, "admin": 0, "member": 1, "viewer": 0 }
+  }
+}
+```
+
+- **Only `402` with `error: "limit_reached"` refuses.** The status and body go to
+  the caller as they are: `{ error, message, key, count, max, plan, billing_url }`.
+  The pages show `message`, and link to `billing_url` when it is an https address.
+- **Anything else lets the action through**: any other status (a `403` too), no
+  token, no answer within 2 seconds. One log line says so. A product whose billing
+  is down must not stop its customers' invitations. What is missing from the
+  configuration is also said once at boot.
+- Asked after the caller's own right was checked and before anything is written.
+  Not asked when nothing changes (the same role, the same invitation again), nor
+  when an invitation is accepted: its seat was counted when it was sent.
+- org counts and judges nothing else: which roles are seats is the product's. There
+  is no lock, so two requests at the same moment may pass a limit by one.
+
+auth must let org ask for that audience: `AUTH_SERVICE_AUDIENCES=<audience>=org-service`.
+
 ## Pages
 
 ### Your invitations are on every page (0.16.0)
@@ -645,6 +690,7 @@ shared with auth-service's pages.
 - *Writes are forms; there is no script.* The cookie is `SameSite=Lax`, so a
   form posted from another site arrives without it. Each write redirects back
   with `?ok=` or `?err=`, a code the page turns into a sentence and never echoes.
+  A product's refusal (402) is drawn on the page itself, not redirected to.
 - *One look with the sign-in page.* The frame, stylesheet, branding and the
   `returnTo` rule are `@baseworks/core/pages`, which auth-service uses too.
 

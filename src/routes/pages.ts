@@ -77,7 +77,7 @@ export function pagesRouter(api: Hono, opts: { mount: string }) {
   const toSignIn = (c: Context, back: string) =>
     c.redirect(publicUrls(env()).auth(`/login?returnTo=${encodeURIComponent(back)}`))
 
-  function respond(c: Context, html: string, status: 200 | 400 | 403 | 404 | 409 = 200): Response {
+  function respond(c: Context, html: string, status: 200 | 400 | 402 | 403 | 404 | 409 = 200): Response {
     for (const [name, value] of Object.entries(PAGE_HEADERS)) c.header(name, value)
     return c.html(html, status)
   }
@@ -154,6 +154,23 @@ export function pagesRouter(api: Hono, opts: { mount: string }) {
   }
 
   /**
+   * The page again with the product's refusal on it (402). Drawn, not redirected
+   * to: the sentence is the product's, and text a page shows never comes from its
+   * address. Only an https address becomes a link.
+   */
+  function refusedPage(c: Ctx, r: { data: object }): PageContext {
+    const p = page(c)
+    const { error, message, billing_url } = r.data as { error?: unknown; message?: unknown; billing_url?: unknown }
+    const link = typeof billing_url === 'string' && URL.canParse(billing_url) && new URL(billing_url).protocol === 'https:' ? billing_url : undefined
+    return { ...p, refused: { message: typeof message === 'string' && message && message !== error ? message : p.t('limitReached'), ...(link ? { billing_url: link } : {}) } }
+  }
+
+  const listed = async (c: Ctx, org: Org) =>
+    (await call<{ members: Membership[] }>(c, 'GET', `/orgs/${encodeURIComponent(org.id)}/members`)).data.members ?? []
+  const invited = async (c: Ctx, org: Org) =>
+    (await call<{ invitations: Invitation[] }>(c, 'GET', `/orgs/${encodeURIComponent(org.id)}/invitations`)).data.invitations ?? []
+
+  /**
    * The organization a page is about, with the person's role in it — or the
    * response to send instead. Found in the person's own list, so an
    * organization they are not in is simply not there (the API's rule: absence
@@ -202,6 +219,7 @@ export function pagesRouter(api: Hono, opts: { mount: string }) {
 
     const r = await call<{ org: Org }>(c, 'POST', '/orgs', { name, ...(slug ? { slug } : {}) })
     if (r.status === 401) return toSignIn(c, p.urls.uiPath('/new'))
+    if (r.status === 402) return respond(c, newPage(refusedPage(c, r), { name, slug }), 402)
     if (r.status !== 201) return fail(problem(r), r.status === 409 ? 409 : 400)
     return c.redirect(leaveTo(p, r.data.org))
   })
@@ -245,8 +263,7 @@ export function pagesRouter(api: Hono, opts: { mount: string }) {
   app.get('/:ref/members', async (c) => {
     const org = await orgOr(c)
     if (org instanceof Response) return org
-    const r = await call<{ members: Membership[] }>(c, 'GET', `/orgs/${encodeURIComponent(org.id)}/members`)
-    return respond(c, membersPage(page(c), org, r.data.members ?? []))
+    return respond(c, membersPage(page(c), org, await listed(c, org)))
   })
 
   app.post('/:ref/members/:userId/role', async (c) => {
@@ -255,6 +272,7 @@ export function pagesRouter(api: Hono, opts: { mount: string }) {
     const role = await field(c, 'role')
     if (!(ROLES as readonly string[]).includes(role)) return after(c, `${slugOf(org)}/members`, { err: 'unknown' })
     const r = await call(c, 'PATCH', `/orgs/${encodeURIComponent(org.id)}/members/${encodeURIComponent(c.req.param('userId'))}`, { role })
+    if (r.status === 402) return respond(c, membersPage(refusedPage(c, r), org, await listed(c, org)), 402)
     return after(c, `${slugOf(org)}/members`, r.status === 200 ? { ok: 'role' } : { err: problem(r) })
   })
 
@@ -270,8 +288,7 @@ export function pagesRouter(api: Hono, opts: { mount: string }) {
     const org = await orgOr(c)
     if (org instanceof Response) return org
     if (!manages(org)) return respond(c, problemPage(page(c), 'forbidden'), 403)
-    const r = await call<{ invitations: Invitation[] }>(c, 'GET', `/orgs/${encodeURIComponent(org.id)}/invitations`)
-    return respond(c, invitationsPage(page(c), org, r.data.invitations ?? []))
+    return respond(c, invitationsPage(page(c), org, await invited(c, org)))
   })
 
   app.post('/:ref/invitations', async (c) => {
@@ -283,6 +300,7 @@ export function pagesRouter(api: Hono, opts: { mount: string }) {
       return after(c, `${slugOf(org)}/invitations`, { err: 'email' })
     }
     const r = await call(c, 'POST', `/orgs/${encodeURIComponent(org.id)}/invitations`, { email, role })
+    if (r.status === 402) return respond(c, invitationsPage(refusedPage(c, r), org, await invited(c, org), { email, role: role as Role }), 402)
     return after(c, `${slugOf(org)}/invitations`, r.status === 201 ? { ok: 'invited' } : { err: problem(r) })
   })
 

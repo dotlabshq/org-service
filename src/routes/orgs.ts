@@ -5,14 +5,15 @@ import { z } from 'zod'
 import { isSession } from '@baseworks/auth/principal'
 import { auditOf, requireAuth } from '../lib/auth.js'
 import { actingPerson, boundOrgId, forwardable } from '../lib/acting.js'
-import { StoreError, type Store } from '../store.js'
+import { normaliseEmail, StoreError, type Store } from '../store.js'
 import { AgentPolicy, Role } from '@baseworks/org/events'
-import type { DirectoryAgent, Directory, MemberRef, ResolvedMember } from '@baseworks/org'
+import type { DirectoryAgent, Directory, Invitation, MemberRef, Membership, ResolvedMember } from '@baseworks/org'
 import { callerEmail, EmailUnavailable, StoreNotFound } from '../lib/caller-email.js'
 import { profilesFor } from '../lib/identity.js'
 import { actOf } from '../lib/act.js'
 import { agentsOfUsers, type IamAgent } from '../lib/iam-agents.js'
 import { refuseServiceCall } from '../lib/service-callers.js'
+import { admissionOn, admit, countRoles, ownedIds, type Admission } from '../lib/admission.js'
 
 const slug = z.string().min(1).regex(/^[a-z0-9-]+$/)
 
@@ -60,6 +61,31 @@ export function orgsRouter(store: Store) {
     return { org_id: row.id }
   }
 
+  const actorOf = (c: Context) => ({ user_id: c.get('auth').user_id as string, actor: auditOf(c).actor })
+
+  /**
+   * Ask the product before a seat is taken (`lib/admission.ts`); after the
+   * caller's own right to do it was checked, before anything is written. `seat`
+   * says which role is held today, from the organization as it is now; `null`
+   * means nothing would change, or the store will refuse it: nobody is asked.
+   */
+  async function admitSeat(
+    c: Context, orgId: string, role: Role,
+    seat: (now: { members: Membership[]; invitations: Invitation[] }) => Pick<Admission, 'action' | 'from_role'> | null,
+  ): Promise<void> {
+    if (!admissionOn()) return
+    const [members, invitations] = await Promise.all([store.listMembers(orgId), store.listInvitations(orgId)])
+    const what = seat({ members, invitations })
+    if (!what || what.from_role === role) return
+    // Listed oldest first: the first owner is the creator for as long as they own it.
+    const owner = members.find((m) => m.role === 'owner')
+    await admit({
+      ...what, org_id: orgId, role, actor: actorOf(c),
+      owner: owner ? { user_id: owner.user_id, org_ids: ownedIds(await store.listOrgsForUser(owner.user_id)) } : null,
+      usage: { members: countRoles(members), invitations: countRoles(invitations) },
+    })
+  }
+
   app.get('/orgs', async (c) => {
     const auth = c.get('auth')
     const mine = await store.listOrgsForUser(auth.user_id)
@@ -71,6 +97,12 @@ export function orgsRouter(store: Store) {
   app.post('/orgs', zValidator('json', z.object({ name: z.string().min(1), slug: slug.optional() })), async (c) => {
     const auth = c.get('auth')
     const input = c.req.valid('json')
+    if (admissionOn()) {
+      await admit({
+        action: 'create_org', org_id: null, role: 'owner', from_role: null, actor: actorOf(c),
+        owner: { user_id: auth.user_id, org_ids: ownedIds(await store.listOrgsForUser(auth.user_id)) }, usage: null,
+      })
+    }
     const org = await store.createOrg({ name: input.name, slug: input.slug, owner_id: auth.user_id }, auditOf(c)).catch(fail)
     // The creator is made owner in the same breath; say so, as the list does.
     return c.json({ org: { ...org, role: 'owner' } }, 201)
@@ -386,6 +418,11 @@ export function orgsRouter(store: Store) {
     const auth = c.get('auth')
     const { org_id: orgId } = await orgForMembershipWrite(c, auth)
     const input = c.req.valid('json')
+    await admitSeat(c, orgId, input.role, ({ members }) => {
+      // Adding somebody who is in already changes their role.
+      const held = members.find((m) => m.user_id === input.user_id)
+      return held ? { action: 'change_role', from_role: held.role } : { action: 'add_member', from_role: null }
+    })
     const member = await store.addMember({ org_id: orgId, user_id: input.user_id, role: input.role }, auditOf(c, { org_id: orgId })).catch(fail)
     return c.json({ member }, 201)
   })
@@ -403,8 +440,13 @@ export function orgsRouter(store: Store) {
     async (c) => {
       const auth = c.get('auth')
       const { org_id: orgId } = await orgForMembershipWrite(c, auth)
+      const { role } = c.req.valid('json')
+      await admitSeat(c, orgId, role, ({ members }) => {
+        const held = members.find((m) => m.user_id === c.req.param('userId'))
+        return held ? { action: 'change_role', from_role: held.role } : null // not a member: the store's 404
+      })
       const member = await store
-        .changeMemberRole(orgId, c.req.param('userId'), c.req.valid('json').role, auditOf(c, { org_id: orgId }))
+        .changeMemberRole(orgId, c.req.param('userId'), role, auditOf(c, { org_id: orgId }))
         .catch(fail)
       return c.json({ member })
     },
@@ -468,6 +510,9 @@ export function orgsRouter(store: Store) {
       const auth = c.get('auth')
       const { org_id: orgId } = await requireOrg(c.req.param('ref'), auth.user_id, ['owner', 'admin'])
       const input = c.req.valid('json')
+      // The same email again at the same role is the same invitation; at another role it is issued again.
+      await admitSeat(c, orgId, input.role, ({ invitations }) =>
+        ({ action: 'invite', from_role: invitations.find((i) => i.email === normaliseEmail(input.email))?.role ?? null }))
       const invitation = await store
         .createInvitation({ org_id: orgId, email: input.email, role: input.role, invited_by: auth.user_id }, auditOf(c, { org_id: orgId }))
         .catch(fail)

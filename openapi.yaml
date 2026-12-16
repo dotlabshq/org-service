@@ -168,6 +168,7 @@ paths:
                 type: object
                 properties:
                   org: { $ref: "#/components/schemas/Org" }
+        "402": { $ref: "#/components/responses/LimitReached" }
         "409": { description: slug_taken }
 
   /all-orgs:
@@ -362,6 +363,7 @@ paths:
                 type: object
                 properties:
                   member: { $ref: "#/components/schemas/Membership" }
+        "402": { $ref: "#/components/responses/LimitReached" }
         "403": { description: Not permitted }
         "404": { description: No such organisation }
 
@@ -397,6 +399,7 @@ paths:
                 type: object
                 properties:
                   member: { $ref: "#/components/schemas/Membership" }
+        "402": { $ref: "#/components/responses/LimitReached" }
         "403": { description: Not permitted }
         "404": { description: Not a member of this organization }
         "409": { description: last_owner }
@@ -661,6 +664,7 @@ paths:
                 properties:
                   invitation: { $ref: "#/components/schemas/Invitation" }
         "400": { description: Not an email address }
+        "402": { $ref: "#/components/responses/LimitReached" }
         "403": { description: Not an owner or admin }
 
   /orgs/{ref}/invitations/{id}:
@@ -1057,6 +1061,25 @@ components:
       scheme: bearer
       bearerFormat: JWT
 
+  responses:
+    LimitReached:
+      description: |
+        The product's plan does not allow it (only where the realm set
+        `ADMISSION_URL`). Nothing was written. The body is the product's own;
+        `error` is always `limit_reached`.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error, message]
+            properties:
+              error: { type: string, enum: [limit_reached] }
+              message: { type: string }
+              key: { type: string }
+              count: { type: integer }
+              max: { type: integer }
+              plan: { type: string }
+              billing_url: { type: string, format: uri }
   schemas:
     ActionSpec:
       type: object

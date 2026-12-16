@@ -14,6 +14,11 @@ import { ownIdentity } from './own-identity.js'
  * two seconds) lets the action through, with one log line: a product whose
  * billing is down or misconfigured must not stop its customers' invitations.
  *
+ * Letting through must not hide that nobody is counting (0.20.1). An outage ends
+ * by itself; a wrong address, a token the product refuses or an endpoint behind
+ * the sign-in does not. So the two are told apart (`AdmissionState`), org tries
+ * the address at boot (`watchAdmission`), and `/healthz` says what came last.
+ *
  * org sends what it knows (who holds which role, who owns what) and judges
  * nothing: which roles are seats and how many a plan has is the product's.
  * There is no lock: two requests at the same moment may both be let through.
@@ -60,10 +65,36 @@ export function countRoles(rows: Array<Pick<Membership | Invitation, 'role'>>): 
 export const ownedIds = (orgs: Array<Organization & { role?: Role }>): string[] =>
   orgs.filter((o) => o.role === 'owner').sort((a, b) => a.created_at - b.created_at || (a.id < b.id ? -1 : 1)).map((o) => o.id)
 
-async function ask(q: Admission, env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<{ refusal?: Record<string, unknown>; failed?: string }> {
+/**
+ * What came of asking last. `unchecked`: not asked yet. `unavailable`: no answer, or
+ * a 5xx; it may pass. `misconfigured`: an answer that stays the same until somebody
+ * changes a setting, so no limit is applied until then.
+ */
+export type AdmissionState = 'unchecked' | 'ok' | 'unavailable' | 'misconfigured'
+type Failure = { state: 'unavailable' | 'misconfigured'; why: string }
+type Answer = { refusal?: Record<string, unknown>; failure?: Failure }
+
+let last: AdmissionState = 'unchecked'
+/** For `/healthz`; undefined when no product is asked. */
+export const admissionState = (env: NodeJS.ProcessEnv = process.env): AdmissionState | undefined => (admissionOn(env) ? last : undefined)
+
+/** Too busy or too slow, like a 5xx, is an outage. Any other 3xx or 4xx is an answer about the request, and the next one gets the same. */
+const passes = (status: number) => status >= 500 || status === 408 || status === 429
+
+const misconfigured = (why: string): Answer => ({ failure: { state: 'misconfigured', why } })
+const byStatus = (status: number, why: string): Answer => ({ failure: { state: passes(status) ? 'unavailable' : 'misconfigured', why } })
+
+async function send(q: Admission | typeof CHECK, env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<Answer> {
   const missing = admissionProblem(env)
-  if (missing) return { failed: missing }
-  const token = await ownIdentity(env)!(env['ADMISSION_AUDIENCE'])
+  if (missing) return misconfigured(missing)
+  let token: string
+  try {
+    token = await ownIdentity(env)!(env['ADMISSION_AUDIENCE'])
+  } catch (err) {
+    const { status, message } = err as { status?: number; message: string }
+    // auth's own refusal (audience_not_allowed, invalid_client) stays; a 404 is a gateway with no auth behind it yet.
+    return typeof status === 'number' && status !== 404 ? byStatus(status, message) : { failure: { state: 'unavailable', why: message } }
+  }
   const res = await fetch(env['ADMISSION_URL']!, {
     method: 'POST',
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
@@ -71,36 +102,77 @@ async function ask(q: Admission, env: NodeJS.ProcessEnv, signal: AbortSignal): P
     redirect: 'manual',
     signal,
   })
-  if (res.status !== 402) {
-    await res.body?.cancel().catch(() => undefined)
-    return res.ok ? {} : { failed: `answered ${res.status}` }
+  if (res.status === 402) {
+    const body = (await res.json().catch(() => null)) as Record<string, unknown> | null
+    return body?.['error'] === 'limit_reached' ? { refusal: body } : misconfigured('answered 402 without error "limit_reached"')
   }
-  const body = (await res.json().catch(() => null)) as Record<string, unknown> | null
-  return body?.['error'] === 'limit_reached' ? { refusal: body } : { failed: 'answered 402 without error "limit_reached"' }
+  await res.body?.cancel().catch(() => undefined)
+  if (res.ok) return {}
+  // The check is no question a product has to know: "bad request" shows that it was let in and read.
+  if (q === CHECK && (res.status === 400 || res.status === 422)) return {}
+  return byStatus(res.status, `answered ${res.status}`)
 }
+
+/** One question with its deadline, which covers the token too. Never throws; remembers what came of it. */
+async function ask(q: Admission | typeof CHECK, env: NodeJS.ProcessEnv): Promise<Answer> {
+  const stop = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<Answer>((resolve) => {
+    timer = setTimeout(() => {
+      resolve({ failure: { state: 'unavailable', why: `no answer in ${ADMISSION_TIMEOUT_MS} ms` } })
+      stop.abort()
+    }, ADMISSION_TIMEOUT_MS)
+  })
+  const answer = await Promise.race([
+    send(q, env, stop.signal).catch((err: unknown): Answer => ({ failure: { state: 'unavailable', why: (err as Error).message } })),
+    deadline,
+  ]).finally(() => clearTimeout(timer))
+  last = answer.failure?.state ?? 'ok'
+  return answer
+}
+
+const said = (f: Failure) =>
+  f.state === 'misconfigured' ? `MISCONFIGURED, no limit is applied until this is fixed: ${f.why}` : f.why
 
 /** Ask the product. Returns when the action may go on; throws its refusal (402, with its body) when not. */
 export async function admit(q: Admission, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   if (!admissionOn(env)) return
-  const stop = new AbortController()
-  let timer: ReturnType<typeof setTimeout> | undefined
-  // The deadline covers the token too, not only the product's answer.
-  const deadline = new Promise<{ failed: string }>((resolve) => {
-    timer = setTimeout(() => { resolve({ failed: `no answer in ${ADMISSION_TIMEOUT_MS} ms` }); stop.abort() }, ADMISSION_TIMEOUT_MS)
-  })
-  const answer: { refusal?: Record<string, unknown>; failed?: string } = await Promise.race([
-    ask(q, env, stop.signal).catch((err: unknown) => ({ failed: (err as Error).message })),
-    deadline,
-  ]).finally(() => clearTimeout(timer))
-
-  if (answer.failed) {
-    console.error(`[org] admission: ${answer.failed}; ${q.action} goes on${q.org_id ? ` (org ${q.org_id})` : ''}`)
+  const { refusal, failure } = await ask(q, env)
+  if (failure) {
+    console.error(`[org] admission: ${said(failure)}; ${q.action} goes on${q.org_id ? ` (org ${q.org_id})` : ''}`)
     return
   }
-  if (!answer.refusal) return
-  const { message } = answer.refusal
+  if (!refusal) return
+  const { message } = refusal
   throw Object.assign(
     new StoreError(402, 'limit_reached', typeof message === 'string' ? message : undefined),
-    { details: answer.refusal },
+    { details: refusal },
   )
+}
+
+/** Sent at boot, and about nobody: can org reach the product, and is it let in? Any answer but a refusal of the caller will do. */
+const CHECK = { action: 'check' } as const
+
+/**
+ * Try the address, at boot and then less and less often until it works, and say
+ * what is wrong once per change, not once per try. It goes on after a wrong
+ * setting too: that may be put right on the product's side, with org running.
+ */
+export async function watchAdmission(opts: { env?: NodeJS.ProcessEnv; attempts?: number; delay_ms?: number; max_delay_ms?: number } = {}): Promise<void> {
+  const env = opts.env ?? process.env
+  if (!admissionOn(env)) return
+  let delay = opts.delay_ms ?? 2_000
+  let before: string | undefined
+  for (let i = 1; i <= (opts.attempts ?? Infinity); i++) {
+    const { failure } = await ask(CHECK, env)
+    if (!failure) {
+      console.log('[org] admission: the product answers')
+      return
+    }
+    const line = `[org] admission: ${said(failure)}`
+    if (line !== before) console.error(line)
+    before = line
+    await new Promise((r) => setTimeout(r, delay))
+    delay = Math.min(delay * 2, opts.max_delay_ms ?? 300_000)
+  }
 }

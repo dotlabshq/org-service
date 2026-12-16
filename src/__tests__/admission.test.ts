@@ -8,7 +8,7 @@ import type { AddressInfo } from 'node:net'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { bootTestFoldBase, makeTestApp, makeToken, USER_ID, type TestFoldBase } from './setup.js'
 import { json, makeWorld, OWNER, service, type App, type World } from './kit.js'
-import { admissionProblem } from '../lib/admission.js'
+import { admissionProblem, watchAdmission } from '../lib/admission.js'
 
 const LIMIT = { error: 'limit_reached', message: 'Your plan has 3 seats.', key: 'seats', count: 3, max: 3, plan: 'free', billing_url: 'https://clave.test/billing' }
 
@@ -34,6 +34,10 @@ beforeAll(async () => {
       const body = JSON.parse(raw || '{}') as Record<string, any>
       if (req.url === '/api/service-token') {
         audiences.push(body['audience'])
+        if (body['audience'] === 'not-mine') {
+          res.writeHead(403, { 'content-type': 'application/json' })
+          return res.end(JSON.stringify({ error: 'audience_not_allowed' }))
+        }
         res.writeHead(200, { 'content-type': 'application/json' })
         return res.end(JSON.stringify({ token: 'svc-token', expires_in: 300, audience: body['audience'] }))
       }
@@ -224,6 +228,112 @@ describe('anything but a 402 lets the action through, with one line', () => {
   it('a 200 says nothing', async () => {
     await invite('new@example.test', 'member')
     expect(lines()).toEqual([])
+  })
+})
+
+describe('a wrong setting is not an outage (0.20.1)', () => {
+  const health = async () => (await json(await app.unauth('/healthz')))
+  let n = 0
+  const after = async (answer: typeof product) => {
+    product = answer
+    expect((await invite(`new${++n}@example.test`, 'member')).status).toBe(201)
+    return { line: lines().at(-1)!, admission: (await health())['admission'] }
+  }
+
+  for (const answer of [{ status: 401 }, { status: 403 }, { status: 404 }, { status: 302, location: '/login' }, { status: 400 }, { status: 402, raw: 'x' }]) {
+    it(`${answer.status} is a wrong setting, said as one`, async () => {
+      const r = await after(answer)
+      expect(r.line).toContain('MISCONFIGURED, no limit is applied')
+      expect(r.line).toContain(`answered ${answer.status}`)
+      expect(r.admission).toBe('misconfigured')
+    })
+  }
+
+  for (const status of [500, 503, 429, 408]) {
+    it(`${status} may pass`, async () => {
+      const r = await after({ status })
+      expect(r.line).not.toContain('MISCONFIGURED')
+      expect(r.admission).toBe('unavailable')
+    })
+  }
+
+  it('an audience auth does not let org ask for is a wrong setting; auth not answering is not', async () => {
+    process.env['ADMISSION_AUDIENCE'] = 'not-mine'
+    const r = await after({ status: 200 })
+    expect(r.line).toContain('MISCONFIGURED')
+    expect(r.line).toContain('audience_not_allowed')
+    expect(asked).toHaveLength(0)
+    Object.assign(process.env, { ADMISSION_AUDIENCE: 'clave-api', AUTH_URL: 'http://127.0.0.1:1/api' })
+    expect((await after({ status: 200 })).admission).toBe('unavailable')
+  })
+
+  it('/healthz stays 200 and ok, says the last result, and nothing when no product is asked', async () => {
+    await after({ status: 401 })
+    const res = await app.unauth('/healthz')
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({ ok: true, admission: 'misconfigured' })
+    product = { status: 402, body: LIMIT }
+    await invite('other@example.test', 'member')
+    expect((await health())['admission']).toBe('ok') // refusing is working
+    process.env['ADMISSION_URL'] = ''
+    expect(await health()).not.toHaveProperty('admission')
+  })
+})
+
+describe('the check at boot (0.20.1)', () => {
+  let out: ReturnType<typeof vi.spyOn>
+  beforeEach(() => { out = vi.spyOn(console, 'log').mockImplementation(() => undefined) })
+  afterEach(() => { out.mockRestore() })
+  const quick = { delay_ms: 5, max_delay_ms: 10 }
+
+  it('asks once, about nobody, with org\'s token, when it is let in', async () => {
+    await watchAdmission(quick)
+    expect(asked).toEqual([{ authorization: 'Bearer svc-token', body: { action: 'check' } }])
+    expect(lines()).toEqual([])
+    expect((await json(await app.unauth('/healthz')))['admission']).toBe('ok')
+  })
+
+  for (const answer of [{ status: 400 }, { status: 422 }, { status: 402, body: LIMIT }]) {
+    it(`${answer.status} to the check will do: org was let in`, async () => {
+      product = answer
+      await watchAdmission({ ...quick, attempts: 1 })
+      expect(lines()).toEqual([])
+    })
+  }
+
+  it('says a wrong setting once, keeps trying, and stops when it is put right', async () => {
+    product = { status: 401 }
+    const watching = watchAdmission(quick)
+    await vi.waitFor(() => expect(asked.length).toBeGreaterThan(3))
+    expect(lines()).toHaveLength(1)
+    expect(lines()[0]).toContain('MISCONFIGURED, no limit is applied until this is fixed: answered 401')
+    product = { status: 204 }
+    await watching
+    const n = asked.length
+    await new Promise((r) => setTimeout(r, 40))
+    expect(asked).toHaveLength(n)
+    expect(lines()).toHaveLength(1)
+  })
+
+  it('an outage that turns into a wrong setting is said again', async () => {
+    product = { status: 503 }
+    const watching = watchAdmission(quick)
+    await vi.waitFor(() => expect(asked.length).toBeGreaterThan(1))
+    product = { status: 403 }
+    await vi.waitFor(() => expect(lines()).toHaveLength(2))
+    product = { status: 200 }
+    await watching
+    expect(lines().map((l: string) => l.includes('MISCONFIGURED'))).toEqual([false, true])
+  })
+
+  it('names a missing setting, and asks nobody without ADMISSION_URL', async () => {
+    delete process.env['ADMISSION_AUDIENCE']
+    await watchAdmission({ ...quick, attempts: 1 })
+    expect(lines()[0]).toContain('ADMISSION_AUDIENCE is not set')
+    process.env['ADMISSION_URL'] = ''
+    await watchAdmission(quick)
+    expect(asked).toEqual([])
+    expect(lines()).toHaveLength(1)
   })
 })
 

@@ -285,7 +285,8 @@ What is **not** under `/api`, on purpose:
   `POST /_/apps/register`, `GET /_/all-orgs`. No gateway rule ever maps
   anything to `/_`, so they cannot be reached from outside. The network is not
   the whole defence, so each also checks who is calling ([below](#apps-actions-and-who-may-do-what)).
-- `GET /healthz` — at the root, for the platform: liveness, always 200 while running, `{ ok, service, ready }`.
+- `GET /healthz` — at the root, for the platform: liveness, always 200 while running, `{ ok, service, ready }`, and
+  `admission` where a product is asked ([below](#asking-the-product-before-a-seat-is-taken-0200)).
 - `GET /readyz` — at the root: readiness, 503 `not_ready` (with `Retry-After`) until the projections are registered with
   foldbase. Until then every other route but discovery answers the same 503.
 - Pages — under `/ui`, published at `/org` ([below](#pages)).
@@ -618,8 +619,18 @@ asks it first:
   The pages show `message`, and link to `billing_url` when it is an https address.
 - **Anything else lets the action through**: any other status (a `403` too), no
   token, no answer within 2 seconds. One log line says so. A product whose billing
-  is down must not stop its customers' invitations. What is missing from the
-  configuration is also said once at boot.
+  is down must not stop its customers' invitations.
+- **A wrong setting is not an outage (0.20.1).** A 5xx, 408, 429 or no answer may
+  pass: `unavailable`. Any other 3xx or 4xx (the token refused, the endpoint behind
+  the sign-in, a wrong address), a missing setting, or an audience auth does not let
+  org ask for stays until somebody fixes it, and until then **no limit is applied**:
+  `misconfigured`, logged as `MISCONFIGURED`.
+- **Tried at boot (0.20.1).** org sends `{ "action": "check" }` with its token, and again
+  less and less often (2 seconds up to 5 minutes) until the product answers. It is about
+  nobody; a 2xx, 400, 402 `limit_reached` or 422 all show that org was let in, so a product needs no code for it.
+- **`GET /healthz` says the last result (0.20.1)** as `admission`: `unchecked`, `ok`,
+  `unavailable` or `misconfigured`; absent without `ADMISSION_URL`. It stays 200 and
+  `ok: true` either way: a realm's own checks should look at `admission`.
 - Asked after the caller's own right was checked and before anything is written.
   Not asked when nothing changes (the same role, the same invitation again), nor
   when an invitation is accepted: its seat was counted when it was sent.

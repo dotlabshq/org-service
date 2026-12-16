@@ -2,6 +2,18 @@
 
 Releases before 0.17.2 are described in the README and the git history.
 
+## 0.20.1
+
+A wrong admission setting let everything through and looked like an outage: a product whose endpoint had ended up
+behind the user sign-in answered 401 to every question, and its limits were off unnoticed. What is let through is unchanged.
+
+- **The log tells the two apart.** A refused token, a wrong address, a redirect or a missing setting is logged as
+  `MISCONFIGURED, no limit is applied until this is fixed`; a 5xx, 408, 429 or no answer as before.
+- **Tried at boot.** org sends `{ "action": "check" }` to `ADMISSION_URL` and repeats it less and less often until the
+  product answers. A product needs no code for it: a 400 or 422 will do.
+- **`/healthz` has `admission`** (`unchecked`, `ok`, `unavailable`, `misconfigured`) where `ADMISSION_URL` is set. It
+  stays 200 and `ok: true`.
+
 ## 0.20.0
 
 A product can refuse a seat (clave's plan limits). A minor: without `ADMISSION_URL` nothing changes.

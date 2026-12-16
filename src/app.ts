@@ -10,6 +10,7 @@ import { pagesRouter } from './routes/pages.js'
 import { createRoleCache, withRoleCache } from './lib/role-cache.js'
 import { StoreError, createStore } from './store.js'
 import { alwaysReady, type Readiness } from './lib/ready.js'
+import { admissionState } from './lib/admission.js'
 import { serviceManifest } from '@baseworks/core/service'
 import { readFileSync } from 'node:fs'
 
@@ -53,7 +54,8 @@ export function createApp(fb: FoldBase, opts: { ready?: Readiness } = {}): Hono 
   const app = new Hono()
 
   // Liveness: 200 while the process runs, and whether it is ready yet. Readiness: /readyz, 503 until ready.
-  app.get('/healthz', (c) => c.json({ ok: true, service: 'org-service', ready: ready.ready }))
+  // With ADMISSION_URL set, also whether the product could be asked last time; `ok` does not depend on it.
+  app.get('/healthz', (c) => c.json({ ok: true, service: 'org-service', ready: ready.ready, ...(admissionState() ? { admission: admissionState() } : {}) }))
   app.get('/readyz', (c) => ready.readyz(c))
 
   // Every other route reads or writes foldbase (the pages through the API): until

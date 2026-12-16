@@ -6,7 +6,7 @@ import { createApp } from './app.js'
 import { ownIdentity } from './lib/own-identity.js'
 import { orgFoldbase, registerDefinitionsWithRetry } from './lib/foldbase.js'
 import { readiness } from './lib/ready.js'
-import { admissionProblem } from './lib/admission.js'
+import { watchAdmission } from './lib/admission.js'
 
 const env = createEnv()
 
@@ -24,9 +24,8 @@ const { fb } = orgFoldbase(ownIdentity())
 const ready = readiness({ service: 'org-service', waiting_for: 'its projections are not registered with foldbase yet' })
 void registerDefinitionsWithRetry(fb, { ready })
 
-// A limit that is configured but cannot be asked about is not a limit: say so once, at boot.
-const admission = admissionProblem()
-if (admission) console.error(`[org] ADMISSION_URL is set but the product cannot be asked: ${admission}. Every action goes on.`)
+// A limit that is configured but cannot be asked about is not a limit: find out now, not at the first invitation.
+void watchAdmission()
 
 const root = new Hono()
 root.use('*', logger())

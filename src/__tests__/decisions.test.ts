@@ -165,7 +165,7 @@ describe('the matrix: POST /authz/check', () => {
     }
     expect(failures).toEqual([])
     expect(n).toBeGreaterThan(600)
-  })
+  }, 30_000) // 600 requests one after another: 2 s alone, more than the default 5 s on a busy machine
 
   it('the role shown is the role the principal acted with', async () => {
     for (const p of principals()) {

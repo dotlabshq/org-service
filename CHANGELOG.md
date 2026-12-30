@@ -2,6 +2,12 @@
 
 Releases before 0.17.2 are described in the README and the git history.
 
+## 0.20.2
+
+- The image upgrades busybox (CVE-2026-124747 in the base image's 1.38.0-r9).
+- The node:22-alpine base image moves to digest `83d923b`.
+- No change to the service.
+
 ## 0.20.1
 
 A wrong admission setting let everything through and looked like an outage: a product whose endpoint had ended up
